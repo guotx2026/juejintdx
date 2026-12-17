@@ -1,902 +1,1926 @@
 # -*- coding: utf-8 -*-
-"""掘金量化 - 通达信板块自动交易系统主入口。
+"""多标的池 + 日线30均线 + 5分钟金叉/死叉 交易策略
 
-工作流程：
-1. init 时扫描 .blk 文件，每个文件名映射为掘金标的池 universe。
-2. 实时/仿真模式使用 timer() 动态监测 .blk 变化；回测使用 schedule()。
-3. on_bar 中维护行情历史，执行入场信号和出场/止盈止损。
-4. 买入后把“来源板块 + 参数快照”写入 state.json，后续卖出按该板块参数管理。
-5. 仅板块文件对应的标的池允许新建仓位；其他标的池按各自卖出配置只监控卖出，
-   卖出后逐只从标的池移除，标的池清空后删除。
+策略逻辑
+    读取多个标的池（终端【交易工具】-【标的池】），每个池独立参数：
+        可交易股票个数 max_symbols、单只买入金额 buy_amount、止盈 take_profit、止损 stop_loss
+    买入：所属池还有仓位名额时，同时满足
+          ① 日线 30 均线向上（最新一根 MA30 > 上一根 MA30）
+          ② 5 分钟图 MA5 向上金叉 MA10（上穿 + MA5 自身向上）
+    卖出：① 5 分钟图 MA5 死叉 MA20
+          ② 收盘价触及该池止盈价（成本 * (1 + take_profit)）
+          ③ 收盘价触及该池止损价（成本 * (1 - stop_loss)）
+
+参数与状态
+    参数、持仓、浮盈、止盈止损价通过 state_store（SQLite）与 console.py 窗体共享，
+    窗体改参数后策略在 PARAM_RELOAD_SECONDS 内自动生效，无需重启。
+
+运行
+    1. token：写入同目录 token.local，或设置环境变量 GM_TOKEN（不把 token 写进源码）
+    2. 交易账户：写入同目录 account.local 或环境变量 GM_ACCOUNT_ID；
+       run() 不接受账户参数，下单时以 account 参数带上（留空则用终端策略关联的默认账户）
+    3. strategy_id：在终端新建策略后复制过来填到 STRATEGY_ID
+    4. MODE 选 'live'（仿真/实盘）或 'backtest'
 """
 
 import os
-import traceback
+import re
+import sys
 
-import config
-import block_reader
-import portfolio
-import state_store
-import strategies
-from datetime import *
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
 
-# ---------------------------------------------------------------------------
-# 兼容导入：本地无掘金 SDK 时仍可做语法/逻辑校验。
-# ---------------------------------------------------------------------------
-try:
-    from gm.api import *  # noqa: F401,F403
-    GM_AVAILABLE = True
-except Exception:  # noqa: BLE001
-    GM_AVAILABLE = False
+# protobuf 兼容：gm SDK(3.0.193) 只兼容 protobuf<4，本机全局是 7.x（onnxruntime 要求 >=4.25），
+# 不能全局降级。首选项目内 vendor/（protobuf==3.20.3）——把它排在 sys.path 最前面，
+# gm 用兼容版本，全局环境不受影响。
+VENDOR_DIR = os.path.join(BASE_DIR, "vendor")
+if os.path.isdir(VENDOR_DIR) and VENDOR_DIR not in sys.path:
+    sys.path.insert(0, VENDOR_DIR)
 
-    # 仅用于无 SDK 环境下的本地单元测试，不影响掘金实际运行。
-    OrderSide_Buy = 1
-    OrderSide_Sell = 2
-    PositionEffect_Open = 1
-    PositionEffect_Close = 2
-    OrderType_Market = 1
-    OrderType_Limit = 2
-    MODE_LIVE = 1
-    MODE_BACKTEST = 2
+# 兜底：若没有 vendor/ 而用的是 protobuf>=4，pb_compat 会在进程内切纯 Python 实现并补 label。
+# 必须在 import gm.api 之前完成。
+import pb_compat
+
+pb_compat.apply()
+
+from gm.api import *  # noqa: F401,F403  (SDK 统一导出)
+
+from signals import (
+    sma,
+    is_ma_rising,
+    golden_cross,
+    death_cross,
+    cross_strength,
+    to_closes,
+)
+from state_store import Store
+from tdx_blocks import read_blk_file, resolve_blk_path
+
+# ==================== 配置区 ====================
+
+MODE = "live"  # 'live' 仿真/实盘；'backtest' 回测
+STRATEGY_ID = "52663679-e353-11f1-b36a-00090faa0001"  # 终端新建策略后生成的策略ID
+
+TOKEN_ENV = "GM_TOKEN"
+TOKEN_FILE = "token.local"
+
+ACCOUNT_ENV = "GM_ACCOUNT_ID"
+ACCOUNT_FILE = "account.local"
+
+# 运行期由 main() 解析后填充；下单时作为 account 参数传给 order_* 接口
+ACCOUNT_ID = ""
+# 当前 SDK 的 order_* 是否接受 account 参数（个别版本不支持时自动降级）
+_ACCOUNT_PARAM_OK = True
+
+# 定时器回调里要用的上下文（init 时写入）
+_LIVE_CONTEXT = None
+# 最近一次持仓查询是否成功（成功但为空 = 账户确实没持仓）
+_POSITION_QUERY_OK = False
+
+BAR_FREQUENCY = "300s"  # 5 分钟
+BAR_COUNT = 40  # 滑窗长度：MA20 + 死叉判定至少需要 21 根，留余量
+DAILY_MA = 30  # 日线过滤均线
+FAST_MA = 5  # 5 分钟快线（买金叉/卖死叉都用它）
+MID_MA = 10  # 买入金叉慢线
+SLOW_MA = 20  # 卖出死叉慢线
+DAILY_LOOKBACK = DAILY_MA + 10  # 日线取数条数
+
+# 趋势过滤：默认看 5 分钟图的 MA30 是否向上（与买入信号同一张图，避免"日线向上但 5 分钟没向上"的口径错位）
+# 想改回日线口径，把 TREND_MA_FREQUENCY 设成 "1d" 即可
+TREND_MA = 30
+TREND_MA_FREQUENCY = "300s"
+
+# 通达信板块目录默认值（窗体里可改，存在 meta.tdx_dir）
+TDX_DIR_DEFAULT = r"D:\TradePrograms\new_tdx\T0002\blocknew"
+BUY_LOT = 100  # A 股一手 100 股
+
+SUBSCRIBE_CHUNK = 40  # 分批订阅，避免一次性超出订阅上限
+PARAM_RELOAD_SECONDS = 30  # 参数热加载间隔
+SNAPSHOT_SECONDS = 3  # 持仓快照写库间隔
+EQUITY_RECORD_SECONDS = 60  # 每日权益写库节流：同一天持续刷新为最新值
+DEATH_CROSS_MIN_PNL = 0.03  # 死叉卖出门槛：|浮盈%| > 3% 才执行，0 表示不设门槛
+EVENT_THROTTLE_SECONDS = 120  # 同名事件写库去抖
+REENTRY_COOLDOWN_SECONDS = 1800  # 卖出后同标的再买入冷却（秒），防止同一信号来回打单
+ENFORCE_T1 = True  # A 股 T+1：当天买入的股数当天不允许卖出（回测同样生效，更贴近实盘）
+POSITION_SYNC_GRACE_SECONDS = (
+    300  # 成交后柜台持仓可能延迟返回，这段时间内不清理持仓跟踪
+)
+UI_REFRESH_MS = 3000  # 界面刷新定时器（毫秒）：实时/仿真下每 3 秒刷一次持仓快照
+
+# 回测参数（MODE='backtest' 时生效）
+BACKTEST_START = "2024-01-01 09:30:00"
+BACKTEST_END = "2024-06-28 15:00:00"
+BACKTEST_CASH = 1000000
+BACKTEST_COMMISSION = 0.0001
+BACKTEST_SLIPPAGE = 0.0001
 
 
-def log(context, message):
-    """统一日志输出。"""
-    text = "[block_trade] {}".format(message)
+# ==================== 启动辅助 ====================
+
+
+TOKEN_PLACEHOLDER = "PASTE_YOUR_TOKEN_HERE"
+
+
+def _is_ascii(text):
+    """SDK 底层只接受 ASCII token，非 ASCII 会在 set_token 里抛 UnicodeEncodeError。"""
     try:
-        if hasattr(context, "log") and callable(context.log):
-            context.log(text)
-            return
-    except Exception:  # noqa: BLE001
-        pass
-    print(text)
+        text.encode("ascii")
+        return True
+    except UnicodeEncodeError:
+        return False
 
 
-# ---------------------------------------------------------------------------
-# 工具函数
-# ---------------------------------------------------------------------------
+def _extract_value(raw):
+    """从文件内容提取一行配置值：跳过注释与空行，兼容 'key=value' 与引号包裹写法。"""
+    if not raw:
+        return ""
+    for line in raw.splitlines():
+        line = line.strip().lstrip("﻿")
+        if not line or line.startswith("#"):
+            continue
+        line = line.split("#", 1)[0].strip()  # 行尾注释
+        if "=" in line:  # token.local=xxx / GM_TOKEN: xxx
+            line = line.rsplit("=", 1)[-1].strip()
+        line = line.strip().strip("\"'“”").strip()
+        if line:
+            return line
+    return ""
 
-def get_account(context):
-    """获取账户对象。"""
+
+def load_token():
+    """读取 token：环境变量 GM_TOKEN > 同目录 token.local；无效时返回空串并打印原因。"""
+    raw = (os.getenv(TOKEN_ENV) or "").lstrip("﻿").strip()
+    source = "环境变量 %s" % TOKEN_ENV
+    if not raw:
+        path = os.path.join(BASE_DIR, TOKEN_FILE)
+        source = path
+        if not os.path.exists(path):
+            return ""
+        with open(path, "r", encoding="utf-8-sig", errors="replace") as fp:
+            raw = fp.read()
+
+    token = _extract_value(raw)
+    if not token:
+        print("token 为空：%s 里没有可用的 token 行" % source)
+        return ""
+    if token == TOKEN_PLACEHOLDER:
+        print(
+            "token 仍是占位符：请把 %s 里的 %s 替换成真实 token"
+            % (source, TOKEN_PLACEHOLDER)
+        )
+        return ""
+    if not _is_ascii(token):
+        print(
+            "token 含非 ASCII 字符：%s 里只保留一行 token，删掉中文注释或占位说明"
+            % source
+        )
+        return ""
+    if any(ch.isspace() for ch in token):
+        print("token 中间含空格：%s 里请删除空白字符" % source)
+        return ""
+    return token
+
+
+ACCOUNT_PLACEHOLDER = "PASTE_YOUR_ACCOUNT_ID"
+
+
+def _mask(value):
+    """日志里脱敏显示标识，避免整串写进终端输出。"""
+    if not value:
+        return "-"
+    if len(value) <= 8:
+        return "****"
+    return value[:4] + "****" + value[-4:]
+
+
+def load_account_id():
+    """读取交易账户 ID：环境变量 GM_ACCOUNT_ID > 同目录 account.local。
+
+    账户 ID 取自终端【账户管理】里的资金账户编号；实时模式必填，回测模式不需要。
+    """
+    raw = (os.getenv(ACCOUNT_ENV) or "").lstrip("﻿").strip()
+    source = "环境变量 %s" % ACCOUNT_ENV
+    if not raw:
+        path = os.path.join(BASE_DIR, ACCOUNT_FILE)
+        source = path
+        if not os.path.exists(path):
+            return ""
+        with open(path, "r", encoding="utf-8-sig", errors="replace") as fp:
+            raw = fp.read()
+
+    account = _extract_value(raw)
+    if not account:
+        print("账户 ID 为空：%s 里没有可用的账户行" % source)
+        return ""
+    if account == ACCOUNT_PLACEHOLDER:
+        print(
+            "账户 ID 仍是占位符：请把 %s 里的 %s 换成终端【账户管理】中的账户 ID"
+            % (source, ACCOUNT_PLACEHOLDER)
+        )
+        return ""
+    if not _is_ascii(account):
+        print("账户 ID 含非 ASCII 字符：%s 里只保留一行账户 ID" % source)
+        return ""
+    if any(ch.isspace() for ch in account):
+        print("账户 ID 中间含空格：%s 里请删除空白字符" % source)
+        return ""
+    return account
+
+
+def _order_volume(**kwargs):
+    """统一下单入口：配置了账户就带 account 参数；SDK 不支持该参数时退回默认账户。"""
+    global _ACCOUNT_PARAM_OK
+    if ACCOUNT_ID and _ACCOUNT_PARAM_OK:
+        try:
+            return order_volume(account=ACCOUNT_ID, **kwargs)
+        except TypeError as exc:
+            if "account" not in str(exc):
+                raise
+            _ACCOUNT_PARAM_OK = False
+            print("当前 SDK 的 order_volume 不接受 account 参数，已退回终端关联账户")
+    return order_volume(**kwargs)
+
+
+def _account_obj(context):
+    """取账户对象：配置了账户优先显式指定；取不到（返回 None）再退回默认关联账户。"""
+    if ACCOUNT_ID:
+        try:
+            account = context.account(account_id=ACCOUNT_ID)
+            if account is not None:
+                return account
+        except TypeError:
+            pass
+        except Exception:
+            pass
     try:
         return context.account()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
-def get_cash_dict(context):
-    """获取账户现金 dict，兼容旧 account().cash 与新 get_cash()。"""
+BAR_KEYS = (
+    "symbol",
+    "frequency",
+    "open",
+    "close",
+    "high",
+    "low",
+    "volume",
+    "amount",
+    "position",
+    "bob",
+    "eob",
+)
+POS_KEYS = (
+    "symbol",
+    "volume",
+    "volume_today",
+    "available",
+    "available_today",
+    "available_now",
+    "order_frozen",
+    "order_frozen_today",
+    "vwap",
+    "price",
+    "fpnl",
+    "fpnl_pct",
+)
+
+
+def _field(obj, key, default=None):
+    """通用字段读取：dict 用 get，对象用属性；兼容 get 属性不是函数的包装类型。"""
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    getter = getattr(obj, "get", None)
+    if callable(getter):
+        try:
+            return getter(key, default)
+        except TypeError:
+            try:
+                return getter(key)
+            except Exception:
+                pass
+        except Exception:
+            pass
     try:
-        account = get_account(context)
-        if account is not None and hasattr(account, "cash"):
-            return account.cash
-    except Exception:  # noqa: BLE001
+        return getattr(obj, key, default)
+    except Exception:
+        return default
+
+
+def _to_record(obj, keys=None):
+    """把 SDK 返回的 bar / position 统一成普通 dict。
+
+    不同版本/不同 format 下可能是 dict、pandas 行，或带 __getattr__ 的包装对象；
+    包装对象的 .get 属性可能是 None，直接 obj.get(...) 会报 'NoneType' object is not callable。
+    """
+    if isinstance(obj, dict):
+        return obj
+    for attr in ("to_dict", "_asdict"):
+        func = getattr(obj, attr, None)
+        if callable(func):
+            try:
+                data = func()
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+    if keys is None:
+        try:
+            data = dict(vars(obj))
+            if data:
+                return data
+        except Exception:
+            pass
+        return {}
+    data = {}
+    for key in keys:
+        value = _field(obj, key)
+        if value is not None:
+            data[key] = value
+    return data
+
+
+def _iter_bars(bars):
+    """bars 可能是 list、单个 dict、或单个 bar 对象。"""
+    if bars is None:
+        return []
+    if isinstance(bars, dict):
+        return [bars]
+    try:
+        return list(bars)
+    except TypeError:
+        return [bars]
+
+
+def _now(context):
+    return context.now
+
+
+def _today(context):
+    return _now(context).strftime("%Y-%m-%d")
+
+
+def _reset_daily_state(context):
+    """跨交易日清掉"今日买入"记录，T+1 约束按自然交易日滚动。"""
+    today = _today(context)
+    if context.trade_date != today:
+        context.trade_date = today
+        context.bought_today = {}
+
+
+def _today_bought(context, symbol):
+    """当日买入股数（用于 T+1 扣减）。"""
+    record = (context.bought_today or {}).get(symbol)
+    if not record or record.get("date") != _today(context):
+        return 0
+    return int(record.get("volume") or 0)
+
+
+def _position_today(context, symbol, pos=None):
+    """当日买入量（今仓）：优先用持仓接口返回的 volume_today。
+
+    volume_today 由柜台/终端给出，手工买入、程序重启前买入、隔夜滚动的今仓都算在内；
+    只有在接口没给该字段（回测或老版本）时，才退回策略自己的成交记录。
+    """
+    if pos is None:
+        pos = _find_position(context, symbol)
+    api_today = 0
+    if pos and pos.get("volume_today") is not None:
+        api_today = int(pos.get("volume_today") or 0)
+    manual_today = _today_bought(context, symbol)
+    volume = int(
+        (pos or {}).get("volume")
+        or (context.holdings.get(symbol) or {}).get("volume")
+        or 0
+    )
+    return (
+        min(volume, max(api_today, manual_today))
+        if volume
+        else max(api_today, manual_today)
+    )
+
+
+def _sellable_volume(context, symbol, pos=None):
+    """当日可卖股数 = min(可用, 总持仓 - 今仓)。
+
+    今仓来自持仓接口的 volume_today（见 _position_today），因此手工买入、
+    修改程序前买入的今仓也能正确扣减；期货 T+0 场景下 available_today 已并入 available。
+    """
+    if pos is None:
+        pos = _find_position(context, symbol)
+    if pos:
+        volume = int(pos.get("volume") or 0)
+        available = int(pos.get("available") or 0)
+        frozen = int(pos.get("order_frozen") or 0)
+    else:
+        holding = context.holdings.get(symbol) or {}
+        volume = int(holding.get("volume") or 0)
+        available = volume
+        frozen = 0
+
+    if available <= 0 and volume > 0:
+        available = max(0, volume - frozen)  # 终端未给可用量时按 总持仓 - 冻结 兜底
+
+    if not ENFORCE_T1:
+        return max(0, available)
+    return max(0, min(available, volume - _position_today(context, symbol, pos)))
+
+
+def _event(
+    context,
+    message,
+    level="INFO",
+    pool="",
+    symbol="",
+    key=None,
+    every=EVENT_THROTTLE_SECONDS,
+):
+    """事件写库 + 终端日志，按 key 去抖，避免每根 bar 刷屏。"""
+    cache_key = key or (level + "|" + pool + "|" + symbol + "|" + message)
+    ts = _now(context).timestamp()
+    last = context.event_ts.get(cache_key)
+    if last is not None and ts - last < every:
+        return
+    context.event_ts[cache_key] = ts
+    context.store.add_event(message, level=level, pool=pool, symbol=symbol)
+    try:
+        log(
+            0 if level == "INFO" else 1,
+            "[%s] %s %s %s" % (level, pool, symbol, message),
+            source="multi_pool",
+        )
+    except Exception:
         pass
 
-    try:
-        if "get_cash" in globals():
-            result = get_cash()
-            if isinstance(result, dict):
-                return result
-    except Exception:  # noqa: BLE001
-        pass
-    return {}
+
+# ==================== 参数与标的池 ====================
 
 
-def get_position_dicts(context):
-    """返回账户持仓 dict 列表。"""
+def _load_params(context, force=False):
+    """从 DB 读取池参数；有变化时打印并刷新池成分数量。"""
+    now_ts = _now(context).timestamp()
+    if not force and now_ts - context.last_param_reload < PARAM_RELOAD_SECONDS:
+        return
+    context.last_param_reload = now_ts
+
+    pools = context.store.load_pools()
+    new_cfgs = {}
+    for row in pools:
+        try:
+            new_cfgs[row["pool_name"]] = {
+                "max_symbols": int(row["max_symbols"]),
+                "buy_amount": float(row["buy_amount"]),
+                "take_profit": float(row["take_profit"]),
+                "stop_loss": float(row["stop_loss"]),
+                "trail_trigger": float(row.get("trail_trigger") or 0),
+                "trail_drawdown": float(row.get("trail_drawdown") or 0),
+                "blk_file": (row.get("blk_file") or "").strip(),
+            }
+        except (TypeError, ValueError):
+            _event(
+                context,
+                "池参数格式错误，已跳过: %s" % row,
+                level="ERROR",
+                pool=str(row),
+            )
+
+    if force or new_cfgs != context.pool_cfgs:
+        added = [p for p in new_cfgs if p not in context.pool_cfgs]
+        removed = [p for p in context.pool_cfgs if p not in new_cfgs]
+        changed = [
+            p
+            for p in new_cfgs
+            if p in context.pool_cfgs and new_cfgs[p] != context.pool_cfgs[p]
+        ]
+        context.pool_cfgs = new_cfgs
+        if added or removed or changed:
+            _event(
+                context,
+                "参数已加载: 新增 %s / 删除 %s / 修改 %s"
+                % (added or "无", removed or "无", changed or "无"),
+                key="params",
+                # 增删池属于结构性变化，跳过去抖，保证事件日志里一定能看到
+                every=0 if (added or removed) else EVENT_THROTTLE_SECONDS,
+            )
+            context.universe_dirty = True
+
+    # 池名快照给窗体展示
+    context.store.set_meta("pool_names", sorted(new_cfgs.keys()))
+
+
+def _load_universe(context, force=False):
+    """读取各池成分并建立 symbol -> pool 映射（同一代码多池时按池名排序取第一个）。"""
+    if not context.pool_cfgs:
+        return
+    pool_symbols = {}
+    symbol_pool = {}
+    sizes = {}
+    for pool_name in sorted(context.pool_cfgs.keys()):
+        try:
+            symbols = universe_get_symbols(universe_name=pool_name)
+        except Exception as exc:
+            _event(
+                context,
+                "读取标的池失败: %s" % exc,
+                level="ERROR",
+                pool=pool_name,
+                key="univ|" + pool_name,
+            )
+            continue
+
+        if symbols is None:
+            _event(
+                context,
+                "标的池不存在，请在终端【交易工具】-【标的池】创建或改名",
+                level="WARN",
+                pool=pool_name,
+                key="univ-miss|" + pool_name,
+            )
+            continue
+
+        cleaned = []
+        seen = set()
+        for item in symbols:
+            sym = str(item).strip().upper()
+            if sym and sym not in seen:
+                seen.add(sym)
+                cleaned.append(sym)
+
+        if not cleaned:
+            _event(
+                context,
+                "标的池为空，跳过",
+                level="WARN",
+                pool=pool_name,
+                key="univ-empty|" + pool_name,
+            )
+            continue
+
+        pool_symbols[pool_name] = cleaned
+        sizes[pool_name] = len(cleaned)
+        for sym in cleaned:
+            if sym not in symbol_pool:
+                symbol_pool[sym] = pool_name
+
+    for sym, pool_name in (getattr(context, "manual_pool_map", {}) or {}).items():
+        if sym not in symbol_pool and pool_name in context.pool_cfgs:
+            symbol_pool[sym] = pool_name
+    context.pool_symbols = pool_symbols
+    context.symbol_pool = symbol_pool
+    context.store.set_meta("pool_sizes", sizes)
+
+    if force:
+        _event(context, "标的池加载完成: %s" % sizes, key="univ-load")
+    return pool_symbols
+
+
+def _subscribe_symbols(context, symbols, pool_name=""):
+    """分批订阅 5 分钟 bar；单批失败不影响其余批次。"""
+    for start in range(0, len(symbols), SUBSCRIBE_CHUNK):
+        batch = symbols[start : start + SUBSCRIBE_CHUNK]
+        try:
+            subscribe(
+                symbols=",".join(batch),
+                frequency=BAR_FREQUENCY,
+                count=BAR_COUNT,
+                wait_group=True,
+                wait_group_timeout="10s",
+            )
+            context.subscribed.update(batch)
+        except Exception as exc:
+            _event(
+                context,
+                "订阅失败（批次 %d 个标的）: %s" % (len(batch), exc),
+                level="ERROR",
+                pool=pool_name,
+                key="sub-fail|" + str(start),
+            )
+
+
+def _refresh_universe_after_subscribe(context):
+    """池子被手工改动后，把新增标的补订阅（已退出的不主动退订，避免影响持仓）。"""
+    all_symbols = sorted(set(context.symbol_pool.keys()) | set(context.holdings.keys()))
+    new_symbols = [s for s in all_symbols if s not in context.subscribed]
+    if new_symbols:
+        _subscribe_symbols(context, new_symbols)
+        _event(
+            context,
+            "补订阅新增标的 %d 个: %s" % (len(new_symbols), ",".join(new_symbols[:10])),
+            key="sub-new",
+        )
+
+
+def _ensure_holdings_subscribed(context):
+    """持仓必须有 bar 才会被判卖：池外接管的持仓不在标的池里，要单独订阅。
+
+    漏了这一步的后果：止盈止损价算好了、控制台也显示，但收不到 bar，
+    `_try_exit` 永远不执行，亏损一路放大（2026-12-14 事故）。
+    """
+    missing = sorted(s for s in context.holdings if s not in context.subscribed)
+    if not missing:
+        return 0
+    _subscribe_symbols(context, missing)
+    still = [s for s in missing if s not in context.subscribed]
+    if still:
+        _event(
+            context,
+            "持仓补订阅失败 %d 只（可能超出订阅上限）: %s"
+            % (len(still), ",".join(still[:10])),
+            level="WARN",
+            key="sub-holdings",
+        )
+    else:
+        _event(
+            context,
+            "持仓补订阅 %d 只（池外持仓也要有 bar 才判卖出）: %s"
+            % (len(missing), ",".join(missing[:10])),
+            key="sub-holdings-ok",
+            every=0,
+        )
+    return len(missing)
+
+
+def _tdx_dir(context):
+    """通达信板块目录：优先取窗体保存的 meta，其次用默认路径。"""
+    saved = (context.store.get_meta("tdx_dir") or "").strip()
+    return saved or TDX_DIR_DEFAULT
+
+
+def _sync_universe_from_tdx(context, reason="盘前"):
+    """按配置从通达信 .blk 读取成分，并覆盖写入对应标的池。"""
+    tdx_dir = _tdx_dir(context)
+    if not os.path.isdir(tdx_dir):
+        _event(
+            context,
+            "通达信板块目录不存在，跳过同步: %s（可在控制台选择目录）" % tdx_dir,
+            level="WARN",
+            key="tdx-dir",
+            every=0,
+        )
+        return 0
+
+    updated = []
+    for pool_name in sorted(context.pool_cfgs.keys()):
+        cfg = context.pool_cfgs[pool_name]
+        blk_file = (cfg.get("blk_file") or "").strip() or (pool_name + ".blk")
+        path = resolve_blk_path(tdx_dir, blk_file)
+        if not path:
+            _event(
+                context,
+                "未找到板块文件 %s，保留原成分" % blk_file,
+                level="WARN",
+                pool=pool_name,
+                key="tdx-miss|" + pool_name,
+                every=0,
+            )
+            continue
+        try:
+            symbols, skipped = read_blk_file(path)
+        except Exception as exc:
+            _event(
+                context,
+                "读取板块文件失败: %s" % exc,
+                level="ERROR",
+                pool=pool_name,
+                key="tdx-err|" + pool_name,
+                every=0,
+            )
+            continue
+        if not symbols:
+            _event(
+                context,
+                "板块文件里没有有效股票代码，保留原成分",
+                level="WARN",
+                pool=pool_name,
+                key="tdx-empty|" + pool_name,
+                every=0,
+            )
+            continue
+        existed = universe_get_symbols(universe_name=pool_name) is not None
+        try:
+            universe_set(universe_name=pool_name, universe_symbols=symbols)
+        except Exception as exc:
+            _event(
+                context,
+                "写入标的池失败: %s" % exc,
+                level="ERROR",
+                pool=pool_name,
+                key="tdx-set|" + pool_name,
+                every=0,
+            )
+            continue
+        updated.append(pool_name)
+        expected = pool_name + ".blk"
+        if os.path.basename(path).lower() != expected.lower():
+            _event(
+                context,
+                "池 %s 用的板块文件是 %s（不是 %s），请确认是否配错；盘前会用该文件覆盖池成分"
+                % (pool_name, os.path.basename(path), expected),
+                level="WARN",
+                pool=pool_name,
+                key="tdx-name|" + pool_name,
+                every=0,
+            )
+        if not existed:
+            _event(
+                context,
+                "已在终端新建标的池 %s（%d 只）" % (pool_name, len(symbols)),
+                pool=pool_name,
+                key="tdx-created|" + pool_name,
+                every=0,
+            )
+        _event(
+            context,
+            "%s同步 %s <- %s：%d 只%s"
+            % (
+                reason,
+                pool_name,
+                os.path.basename(path),
+                len(symbols),
+                "（跳过 %d 行）" % skipped if skipped else "",
+            ),
+            pool=pool_name,
+            key="tdx-sync|" + pool_name,
+            every=0,
+        )
+
+    if updated:
+        manual = dict(getattr(context, "manual_pool_map", {}) or {})
+        kept = {sym: pool for sym, pool in manual.items() if pool not in updated}
+        if len(kept) != len(manual):
+            context.manual_pool_map = kept
+            context.store.set_meta("manual_pool_map", kept)
+        context.store.set_meta(
+            "tdx_last_sync", _now(context).strftime("%Y-%m-%d %H:%M:%S")
+        )
+        _load_universe(context, force=True)
+        _rebuild_holdings_from_positions(context)
+        _refresh_universe_after_subscribe(context)
+        context.universe_dirty = False
+    return len(updated)
+
+
+def _maybe_handle_tdx_request(context):
+    """控制台点"立即同步"时写入 meta.tdx_sync_request，这里轮询执行。"""
     try:
-        account = get_account(context)
-        if account is None:
-            return []
-        if hasattr(account, "positions") and callable(account.positions):
-            positions = account.positions()
-            if positions is not None:
-                if isinstance(positions, list):
-                    return [p for p in positions if p is not None]
-                if isinstance(positions, tuple):
-                    return [p for p in positions if p is not None]
-    except Exception:  # noqa: BLE001
-        pass
+        request = float(context.store.get_meta("tdx_sync_request") or 0)
+    except (TypeError, ValueError):
+        return
+    done = float(getattr(context, "tdx_sync_done", 0) or 0)
+    if request > done:
+        context.tdx_sync_done = request
+        _load_params(context, force=True)  # 先把刚新增的池读进来，再同步
+        _sync_universe_from_tdx(context, reason="界面触发")
+
+
+def _maybe_handle_pool_add(context):
+    """控制台"加入标的池"写入 meta.pool_add_request，这里合并进现有成分并写回终端。"""
+    request = context.store.get_meta("pool_add_request") or {}
+    if not isinstance(request, dict):
+        return
+    try:
+        stamp = float(request.get("ts") or 0)
+    except (TypeError, ValueError):
+        return
+    done = float(getattr(context, "pool_add_done", 0) or 0)
+    if stamp <= done:
+        return
+    context.pool_add_done = stamp
+
+    pool = (request.get("pool") or "").strip()
+    symbols = [
+        str(s).strip().upper() for s in (request.get("symbols") or []) if str(s).strip()
+    ]
+    if not pool or not symbols:
+        return
+
+    _load_params(context, force=True)
+    if pool not in context.pool_cfgs:
+        _event(
+            context,
+            "目标池 %s 不在参数表里，忽略本次加池" % pool,
+            level="WARN",
+            key="pool-add-miss",
+            every=0,
+        )
+        return
+
+    current = universe_get_symbols(universe_name=pool) or []
+    merged = [str(s).upper() for s in current]
+    added = [s for s in symbols if s not in merged]
+    if not added:
+        _event(
+            context,
+            "所选股票都已在池 %s 中，无需新增" % pool,
+            pool=pool,
+            key="pool-add-noop",
+            every=0,
+        )
+        return
+
+    merged.extend(added)
+    universe_set(universe_name=pool, universe_symbols=merged)
+    _load_universe(context, force=True)
+    _refresh_universe_after_subscribe(context)
+    context.universe_dirty = False
+    manual = dict(getattr(context, "manual_pool_map", {}) or {})
+    for sym in added:
+        manual[sym] = pool
+        context.symbol_pool[sym] = pool  # 即使池成分暂时读不到，归属也能显示
+        if sym in context.holdings:
+            context.holdings[sym]["pool"] = pool
+    context.manual_pool_map = manual
+    context.store.set_meta("manual_pool_map", manual)
+    _rebuild_holdings_from_positions(context)  # 刚加入池的持仓立刻按该池参数接管
+    _snapshot(context, force=True)  # 让控制台 3 秒内看到池列变化
+
+    _event(
+        context,
+        "手动加入 %s：新增 %d 只（池内共 %d 只）: %s"
+        % (pool, len(added), len(merged), ",".join(added[:10])),
+        pool=pool,
+        key="pool-add",
+        every=0,
+    )
+
+
+# ==================== 行情工具 ====================
+
+
+def _bar_closes(context, symbol):
+    """取 5 分钟滑窗收盘价（升序）。"""
+    try:
+        rows = context.data(symbol=symbol, frequency=BAR_FREQUENCY, count=BAR_COUNT)
+    except Exception as exc:
+        _event(
+            context,
+            "读取滑窗数据失败: %s" % exc,
+            level="ERROR",
+            symbol=symbol,
+            key="data|" + symbol,
+        )
+        return []
+    return to_closes(rows)
+
+
+def _ma_pair(closes):
+    """返回 (MA5, MA20) 当前值，写进卖出原因便于与行情图核对；数据不足返回 (None, None)。"""
+    return sma(closes, FAST_MA), sma(closes, SLOW_MA)
+
+
+def _exit_prices(cost, cfg):
+    """按池参数算止盈/止损价；参数为 0 或缺失时返回 None（=不启用）。
+
+    绝不能退化成 cost 本身：那会让任何一点价格偏离都判成止盈/止损。
+    历史事故：池参数尚未加载/未配置时恢复持仓，tp=sl=成本，开盘首根 bar 连发卖单。
+    """
+    if cost is None or float(cost) <= 0:
+        return None, None
+    cfg = cfg or {}
+    tp_pct = float(cfg.get("take_profit") or 0)
+    sl_pct = float(cfg.get("stop_loss") or 0)
+    tp = round(float(cost) * (1 + tp_pct), 3) if tp_pct > 0 else None
+    sl = round(float(cost) * (1 - sl_pct), 3) if sl_pct > 0 else None
+    return tp, sl
+
+
+# 买入事件里的价位："...，止盈 20.552 / 止损 18.269）"
+BUY_EVENT_PRICE_RE = re.compile(
+    r"止盈\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*止损\s*([0-9]+(?:\.[0-9]+)?)"
+)
+
+
+def _buy_pool_and_prices(context, symbol):
+    """按成交/事件记录反推"买入时的池与止盈止损价"。
+
+    返回 (pool, tp_price, sl_price, source)；查不到买入成交（手动买入）时 pool 为空。
+    价位优先取买入事件里记的止盈/止损（= 买入当时参数算出的价位），
+    取不到再退回该池**当前**参数；池已删除则价位为空，只按死叉管理。
+    """
+    store = getattr(context, "store", None)
+    trade = None
+    if store is not None and hasattr(store, "last_buy"):
+        try:
+            trade = store.last_buy(symbol)
+        except Exception:
+            trade = None
+    if not trade:
+        return "", None, None, ""
+    pool = str(trade.get("pool") or "").strip()
+    event = None
+    if hasattr(store, "last_buy_event"):
+        try:
+            event = store.last_buy_event(symbol)
+        except Exception:
+            event = None
+    if event:
+        matched = BUY_EVENT_PRICE_RE.search(str(event.get("message") or ""))
+        if matched:
+            return (
+                pool,
+                float(matched.group(1)),
+                float(matched.group(2)),
+                "买入时价位",
+            )
+    tp, sl = _exit_prices(
+        float(trade.get("price") or 0), context.pool_cfgs.get(pool, {})
+    )
+    return pool, tp, sl, "买入时所属池的当前参数"
+
+
+def _trend_label():
+    return "5分钟" if TREND_MA_FREQUENCY == BAR_FREQUENCY else "日线"
+
+
+def _trend_ma_up(context, symbol):
+    """趋势过滤：MA(TREND_MA) 是否向上。
+
+    默认用 5 分钟图（与信号同图），此时直接读订阅滑窗，不产生额外取数；
+    TREND_MA_FREQUENCY 设为 '1d' 时走日线，按交易日缓存避免每根 bar 都请求。
+    """
+    if TREND_MA_FREQUENCY == BAR_FREQUENCY:
+        closes = _bar_closes(context, symbol)
+        if len(closes) < TREND_MA + 1:
+            _event(
+                context,
+                "%s数据不足 %d 根（实际 %d），视为不满足趋势条件"
+                % (_trend_label(), TREND_MA + 1, len(closes)),
+                level="WARN",
+                symbol=symbol,
+                key="trend-short|" + symbol,
+            )
+            return False
+        return is_ma_rising(closes, TREND_MA)
+
+    today = _now(context).strftime("%Y-%m-%d")
+    cached = context.daily_cache.get(symbol)
+    if cached and cached["date"] == today:
+        return cached["up"]
+
+    up = False
+    try:
+        rows = history_n(
+            symbol=symbol,
+            frequency=TREND_MA_FREQUENCY,
+            count=max(DAILY_LOOKBACK, TREND_MA + 10),
+            fields="close,eob",
+            df=False,
+        )
+        closes = to_closes(rows)
+        if len(closes) >= TREND_MA + 1:
+            up = is_ma_rising(closes, TREND_MA)
+        else:
+            _event(
+                context,
+                "%s数据不足 %d 根（实际 %d），视为不满足趋势条件"
+                % (_trend_label(), TREND_MA + 1, len(closes)),
+                level="WARN",
+                symbol=symbol,
+                key="trend-short|" + symbol,
+            )
+    except Exception as exc:
+        _event(
+            context,
+            "趋势均线数据查询失败: %s" % exc,
+            level="ERROR",
+            symbol=symbol,
+            key="trend-err|" + symbol,
+        )
+
+    context.daily_cache[symbol] = {"date": today, "up": up}
+    return up
+
+
+# ==================== 持仓与账户 ====================
+
+
+def _positions(context):
+    """持仓：优先终端直查 get_position（最新数据），其次 context 缓存的账户对象。
+
+    同时记录 _POSITION_QUERY_OK：查询成功但结果为空，说明账户确实没有持仓；
+    查询失败则为 False，此时不能据此清理持仓跟踪。
+    """
+    global _POSITION_QUERY_OK
+    func = globals().get("get_position")
+    if callable(func):
+        try:
+            rows = func(account_id=ACCOUNT_ID) if ACCOUNT_ID else func()
+            if rows is not None:
+                _POSITION_QUERY_OK = True
+                converted = [_to_record(r, POS_KEYS) for r in rows]
+                return [r for r in converted if r]
+        except TypeError:
+            pass  # 老版本无 account_id 参数或没有该接口
+        except Exception as exc:
+            _event(
+                context,
+                "get_position 查询失败: %s" % exc,
+                level="ERROR",
+                key="pos-direct-err",
+            )
 
     try:
-        if "get_position" in globals():
-            positions = get_position()
-            if positions is not None:
-                if isinstance(positions, list):
-                    return [p for p in positions if p is not None]
-                if isinstance(positions, tuple):
-                    return [p for p in positions if p is not None]
-    except Exception:  # noqa: BLE001
-        pass
+        account = _account_obj(context)
+        if account is not None:
+            rows = account.positions() or []
+            _POSITION_QUERY_OK = True
+            converted = [_to_record(p, POS_KEYS) for p in rows]
+            return [r for r in converted if r]
+    except Exception as exc:
+        _event(context, "查询持仓失败: %s" % exc, level="ERROR", key="pos-err")
+    _POSITION_QUERY_OK = False
     return []
 
 
-def position_volume(position_dict):
-    """从账户持仓 dict 中读取持仓数量，兼容掘金不同字段。"""
-    for key in ("volume", "amount", "总数量", "持仓数量"):
-        value = position_dict.get(key)
-        if value is not None:
-            try:
-                return int(float(value))
-            except (TypeError, ValueError):
-                pass
-    return 0
-
-
-def normalize_position(position):
-    """兼容掘金返回 dict 或 Position 对象。"""
-    if isinstance(position, dict):
-        return position
-    if hasattr(position, "to_dict") and callable(position.to_dict):
-        try:
-            result = position.to_dict()
-            if isinstance(result, dict):
-                return result
-        except Exception:  # noqa: BLE001
-            pass
-    if isinstance(getattr(position, "__dict__", None), dict):
-        return dict(position.__dict__)
-    return {}
-
-
-def normalize_bar(bar):
-    """兼容掘金 bar 返回 dict 或对象。"""
-    if isinstance(bar, dict):
-        return bar
-    if hasattr(bar, "to_dict") and callable(bar.to_dict):
-        try:
-            result = bar.to_dict()
-            if isinstance(result, dict):
-                return result
-        except Exception:  # noqa: BLE001
-            pass
-    if isinstance(getattr(bar, "__dict__", None), dict):
-        return dict(bar.__dict__)
-    # 部分掘金版本 Bar.__dict__ 为 None，改为按常见字段读取。
-    result = {}
-    for key in ("symbol", "open", "high", "low", "close", "volume",
-                "amount", "pre_close", "bob", "eob"):
-        value = getattr(bar, key, None)
-        if value is not None:
-            result[key] = value
-    return result
-
-
-def position_side(position_dict):
-    """读取持仓方向；多头通常为 1 或 PositionSide_Long。"""
-    side = position_dict.get("side")
-    if side is not None:
-        try:
-            return int(side)
-        except (TypeError, ValueError):
-            pass
-    # 默认视为多头。
-    return 1
-
-
-def position_vwap(position_dict):
-    """读取持仓成本价。"""
-    for key in ("vwap", "cost_price", "open_price", "price"):
-        value = position_dict.get(key)
-        if value is not None:
-            try:
-                return float(value)
-            except (TypeError, ValueError):
-                pass
+def _find_position(context, symbol):
+    for pos in _positions(context):
+        if str(pos.get("symbol", "")).upper() == symbol:
+            return pos
     return None
 
 
-def account_positions_by_symbol(context):
-    """将账户持仓整理为 {symbol: position_dict}。"""
-    result = {}
-    for raw_position in get_position_dicts(context):
-        position = normalize_position(raw_position)
-        symbol = position.get("symbol")
-        if not symbol:
-            continue
-        volume = position_volume(position)
-        if volume <= 0:
-            continue
-        result[symbol] = position
-    return result
-
-
-def price_round(price):
-    """限价委托价格保留两位小数。"""
-    try:
-        return round(float(price), 2)
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def order_type_value():
-    """返回掘金委托类型常量。"""
-    if config.ORDER_TYPE == "market":
-        return OrderType_Market
-    return OrderType_Limit
-
-
-# ---------------------------------------------------------------------------
-# 板块扫描与标的池更新
-# ---------------------------------------------------------------------------
-
-def current_block_symbols(context):
-    """当前所有板块文件中的股票集合。"""
-    result = set()
-    for block in getattr(context, "blocks", {}).values():
-        result.update(block.symbols)
-    return result
-
-
-def get_universe_names():
-    """返回掘金当前所有标的池名称；SDK 不可用时返回空列表。"""
-    if "universe_get_names" in globals():
+def _cash(context):
+    """资金：优先终端直查 get_cash，其次 context 账户对象。"""
+    func = globals().get("get_cash")
+    if callable(func):
         try:
-            names = universe_get_names()
-            if isinstance(names, (list, tuple)):
-                return [str(name) for name in names if name]
-        except Exception:  # noqa: BLE001
+            cash = func(account_id=ACCOUNT_ID) if ACCOUNT_ID else func()
+            if cash:
+                return dict(cash)
+        except TypeError:
             pass
-    return []
-
-
-def get_universe_symbols(name):
-    """返回指定掘金标的池中的股票；SDK 不可用时返回空列表。"""
-    if "universe_get_symbols" in globals():
-        try:
-            symbols = universe_get_symbols(name)
-            if isinstance(symbols, (list, tuple)):
-                return [str(symbol) for symbol in symbols if symbol]
-        except Exception:  # noqa: BLE001
-            pass
-    return []
-
-
-def other_pool_map(context):
-    """返回 {symbol: pool_name}，pool_name 为不属于任何板块文件的掘金标的池。"""
-    block_names = set(
-        (name or "").upper() for name in getattr(context, "blocks", {}).keys()
-    )
-    configured = set(
-        (name or "").upper() for name in config.OTHER_POOL_CONFIGS
-    )
-    mapping = {}
-    for name in get_universe_names():
-        pool = (name or "").upper()
-        if pool in block_names:
-            continue
-        for symbol in get_universe_symbols(name):
-            current = mapping.get(symbol)
-            if current is None or (pool in configured and current not in configured):
-                mapping[symbol] = pool
-    return mapping
-
-
-def remove_symbol_from_other_pool(context, pool_name, symbol):
-    """卖出成交后，从非板块标的池移除该股票；空池则删除标的池。"""
-    pool_name = (pool_name or "").upper()
-    symbol = (symbol or "").strip()
-    if not pool_name or not symbol:
-        return
-
-    block_names = set(
-        (name or "").upper() for name in getattr(context, "blocks", {}).keys()
-    )
-    if pool_name in block_names:
-        return
-
-    available = set((name or "").upper() for name in get_universe_names())
-    if pool_name not in available:
-        return
-
-    remaining = [item for item in get_universe_symbols(pool_name) if item != symbol]
-    try:
-        if remaining:
-            universe_set(pool_name, universe_symbols=remaining)
-            log(
+        except Exception as exc:
+            _event(
                 context,
-                "已从标的池 {} 移除 {}，剩余 {} 只".format(
-                    pool_name, symbol, len(remaining)
+                "get_cash 查询失败: %s" % exc,
+                level="ERROR",
+                key="cash-direct-err",
+            )
+
+    try:
+        account = _account_obj(context)
+        if account is not None:
+            return dict(account.cash or {})
+    except Exception:
+        pass
+    return {}
+
+
+def _equity_value(cash):
+    """账户总权益：优先 nav，缺失则退回 可用资金 + 持仓市值。"""
+    nav = float(cash.get("nav") or 0)
+    if nav > 0:
+        return nav
+    return float(cash.get("available") or 0) + float(cash.get("market_value") or 0)
+
+
+def _record_equity(context, cash=None, force=False):
+    """写入当日账户总权益：每个交易日一行，盘中反复覆盖为最新值。
+
+    节流 EQUITY_RECORD_SECONDS；force=True 时立即写（盘前、收盘定格）。
+    盈利曲线靠这张表，拿不到资金就不写，避免写入 0 把曲线打歪。
+    """
+    now_ts = _now(context).timestamp()
+    if not force and now_ts - getattr(context, "last_equity", 0.0) < EQUITY_RECORD_SECONDS:
+        return False
+    if cash is None:
+        try:
+            cash = _cash(context)
+        except Exception:
+            cash = {}
+    if not cash:
+        return False
+    nav = _equity_value(cash)
+    if nav <= 0:
+        return False
+    try:
+        context.store.upsert_equity(
+            _now(context).strftime("%Y-%m-%d"),
+            nav,
+            cash.get("available"),
+            cash.get("market_value"),
+        )
+        context.last_equity = now_ts
+        return True
+    except Exception as exc:
+        _event(context, "每日权益写入失败: %s" % exc, level="ERROR", key="equity-err")
+        return False
+
+
+def record_equity_close(context):
+    """收盘后定格当日权益（15:05 定时任务）。"""
+    if _record_equity(context, force=True):
+        _event(
+            context,
+            "已记录 %s 收盘权益 %s"
+            % (
+                _now(context).strftime("%Y-%m-%d"),
+                "%.2f" % _equity_value(_cash(context) or {}),
+            ),
+            key="equity-close",
+            every=0,
+        )
+
+
+def _snapshot(context, force=False):
+    """把持仓、浮盈、止盈止损价、账户概览写入 DB，供窗体展示。"""
+    now_ts = _now(context).timestamp()
+    if not force and now_ts - context.last_snapshot < SNAPSHOT_SECONDS:
+        return
+    context.last_snapshot = now_ts
+
+    rows = []
+    for pos in _positions(context):
+        symbol = str(pos.get("symbol", "")).upper()
+        holding = context.holdings.get(symbol)
+        pool = _resolve_pool(context, symbol)
+        volume = int(pos.get("volume") or 0)
+        available = int(pos.get("available") or 0)
+        sellable = _sellable_volume(context, symbol, pos)
+        volume_today = _position_today(context, symbol, pos)
+        cost = float(pos.get("vwap") or 0)
+        price = float((holding or {}).get("last_price") or 0) or cost
+        fpnl = (price - cost) * volume if cost else float(pos.get("fpnl") or 0)
+        fpnl_pct = (price / cost - 1) if cost else float(pos.get("fpnl_pct") or 0)
+        cfg = context.pool_cfgs.get(pool, {})
+        tp_price = (holding or {}).get("tp_price")
+        sl_price = (holding or {}).get("sl_price")
+        if tp_price is None or sl_price is None:
+            calc_tp, calc_sl = _exit_prices(cost, cfg)
+            if tp_price is None:
+                tp_price = calc_tp
+            if sl_price is None:
+                sl_price = calc_sl
+        rows.append(
+            {
+                "symbol": symbol,
+                "pool": pool,
+                "volume": volume,
+                "available": available,
+                "sellable": sellable,
+                "volume_today": volume_today,
+                "cost": cost,
+                "price": round(price, 3),
+                "fpnl": round(fpnl, 2),
+                "fpnl_pct": fpnl_pct,
+                "tp_price": round(tp_price, 3) if tp_price else 0.0,
+                "sl_price": round(sl_price, 3) if sl_price else 0.0,
+            }
+        )
+
+    try:
+        context.store.replace_positions(rows)
+        cash = _cash(context)
+        if not rows and not cash:
+            _event(
+                context,
+                "取不到持仓与资金：请在终端【策略设置】把该账户关联到策略"
+                "（当前账户 %s）" % (_mask(ACCOUNT_ID) or "默认账户"),
+                level="WARN",
+                key="pos-empty",
+            )
+        context.store.save_account(
+            nav=cash.get("nav"),
+            available=cash.get("available"),
+            market_value=cash.get("market_value"),
+        )
+        _record_equity(context, cash=cash)
+        context.store.set_meta(
+            "last_snapshot", _now(context).strftime("%Y-%m-%d %H:%M:%S")
+        )
+        trail_high = {}
+        for sym, holding in context.holdings.items():
+            peak = float(holding.get("max_price") or 0)
+            if peak > 0:
+                trail_high[sym] = round(peak, 3)
+        if trail_high:
+            context.store.set_meta("trail_high", trail_high)
+    except Exception as exc:
+        _event(context, "状态快照写入失败: %s" % exc, level="ERROR", key="snap-err")
+
+    # 持仓跟踪与账户对齐（清掉已不存在的持仓，避免反复触发卖出）
+    if _POSITION_QUERY_OK:
+        now_ts = _now(context).timestamp()
+        alive = set(r["symbol"] for r in rows)
+        for sym in list(context.holdings.keys()):
+            holding = context.holdings.get(sym) or {}
+            if sym in alive:
+                context.seen_position.add(sym)
+                context.missing_since.pop(sym, None)
+                context.missing_count.pop(sym, None)
+                continue
+
+            context.missing_since.setdefault(sym, now_ts)
+            context.missing_count[sym] = int(context.missing_count.get(sym) or 0) + 1
+            bought_at = float(holding.get("bought_at") or 0)
+
+            # 曾经出现过又消失：多半是手工平仓或本策略卖出成交，连续两次查不到就停止跟踪
+            if sym in context.seen_position:
+                if context.missing_count.get(sym, 0) >= 2:
+                    context.holdings.pop(sym, None)
+                    context.missing_since.pop(sym, None)
+                    context.missing_count.pop(sym, None)
+                    _event(
+                        context,
+                        "持仓已不在账户中，停止跟踪（手工平仓或已成交）",
+                        level="INFO",
+                        symbol=sym,
+                        key="pos-gone|" + sym,
+                        every=0,
+                    )
+                continue
+
+            # 刚买入但柜台还没回报：给足宽限期再判死
+            if (
+                now_ts - max(context.missing_since.get(sym, now_ts), bought_at)
+                >= POSITION_SYNC_GRACE_SECONDS
+            ):
+                context.holdings.pop(sym, None)
+                context.missing_since.pop(sym, None)
+                context.missing_count.pop(sym, None)
+
+
+def ui_refresh(*args):
+    """定时器回调：每 UI_REFRESH_MS 强制刷一次持仓/资金快照。
+
+    定时器只在仿真/实盘生效（回测不支持），所以回测里不会触发；
+    这样柜台侧手工平仓、外部成交也能在几秒内反映到控制台。
+    """
+    context = args[0] if args else _LIVE_CONTEXT
+    if context is None:
+        return
+    try:
+        _load_params(
+            context
+        )  # 内部按 PARAM_RELOAD_SECONDS 节流；新加池不必等下一根 bar
+        _snapshot(context, force=True)
+        _maybe_handle_tdx_request(context)
+        _maybe_handle_pool_add(context)
+        _ensure_holdings_subscribed(context)
+        if getattr(context, "universe_dirty", False):
+            _load_universe(context, force=True)
+            # 池成分变了，原来没归属的持仓可能已有归属（或反过来）
+            _rebuild_holdings_from_positions(context)
+            _refresh_universe_after_subscribe(context)
+            context.universe_dirty = False
+    except Exception as exc:  # 定时器里抛异常会打断后续调度，这里兜住
+        _event(
+            context, "定时刷新快照失败: %s" % exc, level="ERROR", key="ui-refresh-err"
+        )
+
+
+def _resolve_pool(context, symbol):
+    """持仓/成交的池归属：跟踪记录 > 池成分 > 手动加池映射。"""
+    holding = context.holdings.get(symbol) or {}
+    return (
+        holding.get("pool")
+        or context.symbol_pool.get(symbol)
+        or (getattr(context, "manual_pool_map", {}) or {}).get(symbol)
+        or ""
+    )
+
+
+def _pool_held_symbols(context, pool):
+    """池内当前持有标的：以账户持仓为准（含手工买入、重启前持仓），查询失败才退回内存跟踪。"""
+    # 已下单但柜台尚未回报的仓位，只能靠内存跟踪补上，否则同一批里会连续买超名额
+    held = set(
+        symbol
+        for symbol, holding in context.holdings.items()
+        if holding.get("pool") == pool
+    )
+    if _POSITION_QUERY_OK:
+        for pos in _positions(context):
+            symbol = str(pos.get("symbol", "")).upper()
+            if int(pos.get("volume") or 0) <= 0:
+                continue
+            owner = context.symbol_pool.get(symbol) or (
+                context.holdings.get(symbol) or {}
+            ).get("pool")
+            if owner == pool:
+                held.add(symbol)
+    return held
+
+
+def _rebuild_holdings_from_positions(context):
+    """启动/盘前/池成分变动后，从账户持仓恢复跟踪（名额与止盈止损都靠它）。
+
+    池归属优先级：当前池成分（含手动加池映射）> 买入时记录的池。
+    - 现属池内：按该池当前参数算止盈止损（参数为 0 视为不启用）。
+    - 曾被移出池：按**买入时**的价位接管，不改用当前参数。
+    - 查不到买入记录（手动买入/更早仓位）：不接管，提示可加入某个池。
+    """
+    positions = _positions(context)
+    if not positions:
+        return 0
+    now_ts = _now(context).timestamp()
+    saved_high = context.store.get_meta("trail_high", {}) or {}
+    manual = getattr(context, "manual_pool_map", {}) or {}
+    restored = []
+    for pos in positions:
+        symbol = str(pos.get("symbol", "")).upper()
+        volume = int(pos.get("volume") or 0)
+        if volume <= 0 or symbol in context.holdings:
+            continue
+        cost = float(pos.get("vwap") or 0) or float(pos.get("price") or 0)
+        if cost <= 0:
+            continue
+
+        pool = context.symbol_pool.get(symbol) or manual.get(symbol) or ""
+        if pool:
+            tp_price, sl_price = _exit_prices(cost, context.pool_cfgs.get(pool, {}))
+        else:
+            pool, tp_price, sl_price, source = _buy_pool_and_prices(context, symbol)
+            if not pool:
+                _event(
+                    context,
+                    "持仓 %s 既不在标的池、也查不到买入记录（手动买入），不参与卖出；"
+                    "需要管理时在窗体里把它加入某个池" % symbol,
+                    level="INFO",
+                    symbol=symbol,
+                    key="hold-manual|" + symbol,
+                )
+                continue
+            _event(
+                context,
+                "池外持仓 %s 按%s接管（买入时池 %s，止盈 %s / 止损 %s）"
+                % (
+                    symbol,
+                    source,
+                    pool,
+                    "%.3f" % tp_price if tp_price else "未设",
+                    "%.3f" % sl_price if sl_price else "未设",
                 ),
+                pool=pool,
+                symbol=symbol,
+                key="hold-outside|" + symbol,
+            )
+        if tp_price is None and sl_price is None:
+            _event(
+                context,
+                "池 %s 未设置止盈/止损（参数为 0 或缺失），持仓 %s 只按死叉卖出"
+                % (pool, symbol),
+                level="WARN",
+                pool=pool,
+                symbol=symbol,
+                key="restore-noparam|" + symbol,
+            )
+        context.holdings[symbol] = {
+            "pool": pool,
+            "volume": volume,
+            "cost": cost,
+            "last_price": float(pos.get("price") or 0) or cost,
+            "tp_price": tp_price,
+            "sl_price": sl_price,
+            "bought_at": now_ts - POSITION_SYNC_GRACE_SECONDS,
+            "max_price": max(
+                float(saved_high.get(symbol) or 0), cost, float(pos.get("price") or 0)
+            ),
+            "restored": True,
+        }
+        context.seen_position.add(symbol)
+        restored.append(symbol)
+    if restored:
+        _event(
+            context,
+            "从账户持仓恢复 %d 只跟踪（计入各池名额）: %s"
+            % (len(restored), ",".join(restored[:10])),
+            key="holdings-restored",
+            every=0,
+        )
+    _ensure_holdings_subscribed(context)
+    return len(restored)
+
+
+# ==================== 交易 ====================
+
+
+def _sell(context, symbol, price, reason):
+    holding = context.holdings.get(symbol)
+    pool = _resolve_pool(context, symbol)
+    pos = _find_position(context, symbol)
+    volume = _sellable_volume(context, symbol, pos)
+    if volume <= 0:
+        if pos or holding:
+            held = (
+                int(pos.get("volume") or 0)
+                if pos
+                else int((holding or {}).get("volume") or 0)
+            )
+            _event(
+                context,
+                "当日买入部分受 T+1 限制，暂无可卖数量（持仓 %d 股，今仓 %d 股）"
+                % (held, _today_bought(context, symbol)),
+                level="WARN",
+                pool=pool,
+                symbol=symbol,
+                key="t1|" + symbol,
             )
         else:
-            universe_delete(pool_name)
-            log(context, "标的池 {} 已无股票，已清理".format(pool_name))
-    except Exception as exc:  # noqa: BLE001
-        log(context, "清理标的池 {} 失败: {}".format(pool_name, exc))
-
-
-def managed_symbols(context):
-    """需要订阅的股票：当前板块股票 + 其他标的池中已持仓股票 + 已持仓股票。"""
-    symbols = current_block_symbols(context)
-    other_pools = other_pool_map(context)
-    for symbol in account_positions_by_symbol(context):
-        if symbol in other_pools:
-            symbols.add(symbol)
-    state = getattr(context, "state", None) or {}
-    positions = state.get("positions")
-    if isinstance(positions, dict):
-        for symbol in positions:
-            symbols.add(symbol)
-    return symbols
-
-
-def sync_universe_and_subscribe(context):
-    """根据最新板块快照更新掘金标的池，并订阅需要的股票。"""
-    new_symbols = managed_symbols(context)
-    old_symbols = set(getattr(context, "subscribed_symbols", set()))
-
-    # 更新 universe。新增/变化板块直接重设，已删除板块从掘金删除。
-    for name, block in getattr(context, "blocks", {}).items():
-        try:
-            universe_set(name, block.symbols)
-        except Exception as exc:  # noqa: BLE001
-            log(context, "更新 universe {} 失败: {}".format(name, exc))
-
-    old_block_names = set(getattr(context, "known_block_names", set()))
-    new_block_names = set(getattr(context, "blocks", {}).keys())
-    for name in old_block_names - new_block_names:
-        try:
-            universe_delete(name)
-        except Exception as exc:  # noqa: BLE001
-            log(context, "删除 universe {} 失败: {}".format(name, exc))
-    context.known_block_names = new_block_names
-
-    if new_symbols != old_symbols:
-        if old_symbols:
-            try:
-                unsubscribe(symbols="*", frequency=config.FREQUENCY)
-            except Exception as exc:  # noqa: BLE001
-                log(context, "取消订阅失败: {}".format(exc))
-        if new_symbols:
-            try:
-                subscribe(
-                    symbols=list(new_symbols),
-                    frequency=config.FREQUENCY,
-                    count=config.BAR_COUNT,
-                    wait_group=False,
-                )
-            except Exception as exc:  # noqa: BLE001
-                log(context, "订阅行情失败: {}".format(exc))
-        context.subscribed_symbols = new_symbols
-
-
-def rescan_blocks(context):
-    """扫描 .blk 文件，检测新增/删除/变化并同步标的池。"""
-    print(f'rescan_blocks进入')
-    old_blocks = getattr(context, "blocks", {})
-    new_blocks = block_reader.scan_blocks(config.BLOCK_DIR)
-    diff = block_reader.diff_blocks(old_blocks, new_blocks)
-    print(f'板块:原{old_blocks},新:{new_blocks}')
-    context.blocks = new_blocks
-    sync_universe_and_subscribe(context)
-
-    if diff["affected"]:
-        log(
-            context,
-            "板块变化: 新增={} 删除={} 变化={}".format(
-                diff["added"], diff["removed"], diff["changed"]
-            ),
-        )
-    print(f'rescan_blocks执行完,{datetime.now()}')    
-    return diff
-
-
-def build_symbol_block_map(context):
-    """构建 {symbol: block_name} 映射，仅表示“当前板块文件归属”。"""
-    print(f'build_symbol_block_map进入')
-    mapping = {}
-    for name, block in getattr(context, "blocks", {}).items():
-        for symbol in block.symbols:
-            mapping[symbol] = name
-    context.symbol_to_block = mapping
-    print(f'build_symbol_block_map执行完,{datetime.now()}')
-    #print(f'mapping:{mapping}')
-    return mapping
-
-
-# ---------------------------------------------------------------------------
-# 持仓对账
-# ---------------------------------------------------------------------------
-
-def ensure_position_state(context, symbol, block_name, account_pos, pool_type="block"):
-    """账户已有持仓但本地无记录时，补建来源板块/标的池与参数快照。"""
-    print(f'ensure_position_state进入')
-    state = context.state
-    if state_store.get_position(state, symbol):
-        return
-
-    block_name = block_name or getattr(context, "symbol_to_block", {}).get(symbol)
-    if not block_name:
-        return
-
-    volume = position_volume(account_pos)
-    vwap = position_vwap(account_pos)
-    if vwap is None or vwap <= 0:
-        return
-
-    if pool_type == "other":
-        block_config = config.get_other_pool_config(block_name)
-    else:
-        block_config = config.get_block_config(block_name)
-    snapshot = state_store.position_snapshot(block_name, block_config, pool_type=pool_type)
-    snapshot.update(
-        {
-            "symbol": symbol,
-            "entry_price": vwap,
-            "quantity": volume,
-            "cost": vwap * volume,
-            "peak_price": vwap,
-        }
-    )
-    state_store.set_position(state, symbol, snapshot)
-    log(context, "补建本地持仓记录: {} 来自{} {}".format(
-        symbol, "标的池" if pool_type == "other" else "板块", block_name))
-    print(f'ensure_position_state执行完,{datetime.now()}')
-
-def adopt_pending_buy(context, symbol, account_pos):
-    """委托成交后，根据 pending_buys 或当前板块配置写入本地持仓。"""
-    state = context.state
-    pending = state.setdefault("pending_buys", {}).pop(symbol, None)
-    volume = position_volume(account_pos)
-    vwap = position_vwap(account_pos) or 0.0
-
-    block_name = None
-    block_config = None
-    if pending:
-        block_name = pending.get("block_name")
-        block_config = pending.get("params")
-    if not block_name:
-        block_name = getattr(context, "symbol_to_block", {}).get(symbol)
-    if not block_config:
-        block_config = config.get_block_config(block_name or "") if block_name else config.get_block_config("")
-
-    if not block_name:
-        return
-
-    snapshot = {
-        "symbol": symbol,
-        "block_name": block_name,
-        "pool_type": "block",
-        "entry_price": vwap,
-        "quantity": volume,
-        "cost": vwap * volume,
-        "peak_price": vwap,
-        "params": dict(block_config) if isinstance(block_config, dict) else {},
-    }
-    state_store.set_position(state, symbol, snapshot)
-    log(context, "确认买入持仓: {} 来自板块 {}".format(symbol, block_name))
-
-
-def reconcile_positions(context):
-    """让本地 state 与账户实际持仓尽量一致。"""
-    print(f'reconcile_positions进入')
-    state = context.state
-    if not isinstance(state, dict):
-        state = {}
-        context.state = state
-    positions = state.get("positions")
-    if not isinstance(positions, dict):
-        positions = {}
-        state["positions"] = positions
-    pending_buys = state.get("pending_buys")
-    if not isinstance(pending_buys, dict):
-        pending_buys = {}
-        state["pending_buys"] = pending_buys
-
-    account_positions = account_positions_by_symbol(context)
-    account_symbols = set(account_positions.keys())
-
-    build_symbol_block_map(context)
-    other_pools = other_pool_map(context)
-
-    # 1. 账户有持仓但本地无记录：补建。
-    for symbol, account_pos in account_positions.items():
-        #print(f'持仓:symbol:{symbol},{account_pos}')
-        if not state_store.get_position(state, symbol):
-            block_name = getattr(context, "symbol_to_block", {}).get(symbol)
-            pool_type = "block" if block_name else "other"
-            if not block_name:
-                block_name = other_pools.get(symbol)
-            if block_name:
-                ensure_position_state(
-                    context, symbol, block_name, account_pos, pool_type=pool_type
-                )
-
-    # 2. pending 买入已成交：确认并持久化来源板块。
-    for symbol in list(pending_buys.keys()):
-        if symbol in account_positions:
-            adopt_pending_buy(context, symbol, account_positions[symbol])
-
-    # 3. 本地有持仓但账户已无持仓：清理（可能有未完成委托，留到下一轮再确认）。
-    for symbol in list(state.get("positions", {}).keys()):
-        if symbol not in account_symbols and symbol not in state.get("pending_buys", {}):
-            position = state_store.get_position(state, symbol)
-            block_name = (position or {}).get("block_name")
-            state_store.remove_position(state, symbol)
-            remove_symbol_from_other_pool(context, block_name, symbol)
-            log(context, "账户持仓已清零，移除本地记录: {}".format(symbol))
-
-    # 4. 清理已成交/已撤销标的的重复卖出标记，避免后续重新买入后无法卖出。
-    pending_sells = set(getattr(context, "pending_sells", set()))
-    context.pending_sells = {s for s in pending_sells if s in account_symbols}
-
-    state_store.reset_daily_counters_if_new_day(state)
-    state_store.save_state(state)
-    print(f'reconcile_positions退出')
-
-# ---------------------------------------------------------------------------
-# 买卖执行
-# ---------------------------------------------------------------------------
-
-def make_limit_price(bar, side):
-    """生成限价委托价格。买单轻微上浮，卖单轻微下浮。"""
-    close = bar.get("close")
-    if close is None:
-        return 0.0
-    close = float(close)
-    if side == OrderSide_Buy:
-        return price_round(close * config.ORDER_PRICE_SLIPPAGE)
-    return price_round(close * (2.0 - config.ORDER_PRICE_SLIPPAGE))
-
-
-def place_buy(context, symbol, block_name, bar):
-    """按板块配置计算仓位并下买单。"""
-    state = context.state
-    block_config = config.get_block_config(block_name)
-
-    # 板块只数限制。
-    max_positions = int(block_config.get("max_positions") or 0)
-    if max_positions > 0:
-        current_count = portfolio.block_position_count(state, block_name)
-        if current_count >= max_positions:
-            log(context, "板块 {} 已达最大持仓数 {}，跳过 {}".format(block_name, max_positions, symbol))
-            return False
-
-    # 每日买入次数限制。
-    max_daily = int(block_config.get("max_daily_buy_count") or 0)
-    if max_daily > 0:
-        count = state_store.daily_counter(state, "buy_count")
-        if count >= max_daily:
-            log(context, "已达每日买入上限 {}，跳过 {}".format(max_daily, symbol))
-            return False
-
-    price = float(bar.get("close") or 0.0)
-    budget = portfolio.budget_for_entry(get_cash_dict(context), state, block_name, block_config, price)
-    if budget <= 0:
-        log(context, "资金预算不足，跳过 {} 板块 {}".format(symbol, block_name))
+            context.holdings.pop(symbol, None)
         return False
-
-    max_shares = int(block_config.get("max_shares_per_stock") or 0)
-    volume = portfolio.quantity_for_budget(budget, price, max_shares=max_shares)
-    if volume <= 0:
-        log(context, "计算买入数量为 0，跳过 {}".format(symbol))
-        return False
-
-    order_price = 0.0
-    if order_type_value() == OrderType_Limit:
-        order_price = make_limit_price(bar, OrderSide_Buy)
 
     try:
-        order = order_volume(
-            symbol=symbol,
-            volume=volume,
-            side=OrderSide_Buy,
-            order_type=order_type_value(),
-            position_effect=PositionEffect_Open,
-            price=order_price,
-        )
-    except Exception as exc:  # noqa: BLE001
-        log(context, "买入委托失败 {}: {}".format(symbol, exc))
-        return False
-
-    # 记录待确认买入，成交后由 reconcile_positions 写入持仓。
-    state.setdefault("pending_buys", {})[symbol] = {
-        "block_name": block_name,
-        "params": state_store.position_snapshot(block_name, block_config)["params"],
-        "expected_price": price,
-        "expected_volume": volume,
-        "order_id": getattr(order, "cl_ord_id", None),
-    }
-    state_store.increment_daily_counter(state, "buy_count")
-    state_store.save_state(state)
-    log(context, "买入委托已提交: {} {}股 @ {}".format(symbol, volume, order_price or "市价"))
-    return True
-
-
-def place_sell(context, symbol, bar, reason):
-    """按账户实际可卖数量卖出全部持仓。"""
-    state = context.state
-    position = state_store.get_position(state, symbol)
-    if not position:
-        return False
-
-    account_positions = account_positions_by_symbol(context)
-    account_pos = account_positions.get(symbol)
-    volume = position_volume(account_pos) if account_pos else int(position.get("quantity") or 0)
-    if volume <= 0:
-        return False
-
-    # 避免同一 bar 重复提交卖出委托。
-    pending_sells = set(getattr(context, "pending_sells", set()))
-    if symbol in pending_sells:
-        return False
-
-    order_price = 0.0
-    if order_type_value() == OrderType_Limit:
-        order_price = make_limit_price(bar, OrderSide_Sell)
-
-    try:
-        order = order_volume(
+        _order_volume(
             symbol=symbol,
             volume=volume,
             side=OrderSide_Sell,
-            order_type=order_type_value(),
+            order_type=OrderType_Market,
             position_effect=PositionEffect_Close,
-            price=order_price,
+            price=round(float(price), 3),
         )
-    except Exception as exc:  # noqa: BLE001
-        log(context, "卖出委托失败 {}: {}".format(symbol, exc))
+    except Exception as exc:
+        _event(
+            context,
+            "卖出委托失败（%s）: %s" % (reason, exc),
+            level="ERROR",
+            pool=pool,
+            symbol=symbol,
+            key="sell-err|" + symbol,
+        )
         return False
 
-    context.pending_sells = set(pending_sells)
-    context.pending_sells.add(symbol)
-    log(context, "卖出委托已提交: {} {}股，原因={}".format(symbol, volume, reason))
+    context.store.add_trade(pool, symbol, "SELL", volume, price, reason)
+    _event(
+        context,
+        "卖出 %d 股 @%.3f（%s）" % (volume, price, reason),
+        pool=pool,
+        symbol=symbol,
+        key="sell|" + symbol,
+        every=0,
+    )
+    context.exit_cooldown[symbol] = _now(context).timestamp() + REENTRY_COOLDOWN_SECONDS
+    context.holdings.pop(symbol, None)
+    context.last_snapshot = 0.0  # 标记为待刷新
     return True
 
 
-# ---------------------------------------------------------------------------
-# 行情处理
-# ---------------------------------------------------------------------------
+def _trail_exit(context, symbol, holding, price):
+    """回落止盈：盈利曾超过 trail_trigger 后，从最高价回落 trail_drawdown 卖出。
 
-def stored_block_config(position):
-    """用持仓保存的参数快照构造卖出管理配置，避免来源池配置变化影响已持仓。"""
-    params = position.get("params") or {}
-    if position.get("pool_type") == "other":
-        cfg = config.get_other_pool_config(position.get("block_name"))
-    else:
-        cfg = dict(config.DEFAULT_BLOCK_CONFIG)
-    cfg.update(params)
-    return cfg
-
-
-def handle_bar(context, bar):
-    """处理单根 bar：先管理已有持仓，再判断新入场。"""
-    print(f'handle_bar进入')
-    symbol = bar.get("symbol")
-    if not symbol:
-        return
-
-    history = getattr(context, "history", None)
-    if history is None:
-        history = strategies.BarHistory()
-        context.history = history
-    history.update(bar)
-    records = history.get(symbol)
-
-    state = context.state
-    account_positions = account_positions_by_symbol(context)
-    position = state_store.get_position(state, symbol)
-    has_account_position = symbol in account_positions
-
-    # 持仓管理：使用买入时保存的板块参数。
-    if position and has_account_position:
-        block_config = stored_block_config(position)
-        entry_price = float(position.get("entry_price") or 0.0)
-        peak_price = float(position.get("peak_price") or entry_price)
-
-        bar_high = float(bar.get("high") or bar.get("close") or entry_price)
-        bar_close = float(bar.get("close") or entry_price)
-
-        # 更新最高价，用于回撤止盈。
-        if bar_high > peak_price:
-            position["peak_price"] = bar_high
-            peak_price = bar_high
-
-        should_exit, risk_reason = portfolio.should_risk_exit(
-            block_config, entry_price, bar_close, peak_price
-        )
-        strategy_exit, strategy_reason = strategies.exit_signal(records, block_config)
-
-        reason = risk_reason or strategy_reason
-        if should_exit or strategy_exit:
-            if place_sell(context, symbol, bar, reason):
-                # 保留 state，等账户持仓清零后再删除；同时写回最高价。
-                state_store.save_state(state)
-            return
-
-        state_store.save_state(state)
-        return
-
-    # 新入场：只买当前板块文件中的股票。
-    if position or has_account_position:
-        return
-
-    block_name = getattr(context, "symbol_to_block", {}).get(symbol)
-    if not block_name:
-        return
-
-    block_config = config.get_block_config(block_name)
-    if not block_config.get("allow_new_entry", True):
-        return
-
-    if strategies.is_filtered_by_name(bar, block_config):
-        return
-
-    entered, entry_reason = strategies.entry_signal(records, block_config)
-    if not entered:
-        return
-
-    place_buy(context, symbol, block_name, bar)
-    print(f'handle_bar退出')
-
-# ---------------------------------------------------------------------------
-# 掘金回调入口
-# ---------------------------------------------------------------------------
-
-def init(context):
-    """策略初始化。"""
-    context.state = state_store.load_state()
-    context.blocks = {}
-    context.known_block_names = set()
-    context.subscribed_symbols = set()
-    context.symbol_to_block = {}
-    context.history = strategies.BarHistory()
-    context.pending_sells = set()
-
-    rescan_blocks(context)
-    reconcile_positions(context)
-
-    if config.MODE == "LIVE":
-        # 实时/仿真：timer 周期单位是毫秒。
-        interval_ms = int(config.SCAN_INTERVAL_SECONDS * 1000)
-        timer(scan_timer, interval_ms, start_delay=1000)
-    else:
-        # 回测不支持 timer，使用 schedule 在每日开盘后重新扫描。
-        try:
-            schedule(rescan_blocks, date_rule="1d", time_rule="09:31:00")
-        except Exception as exc:  # noqa: BLE001
-            log(context, "注册回测扫描计划失败: {}".format(exc))
-
-    log(context, "初始化完成，当前板块数: {}".format(len(context.blocks)))
-    print(f'init执行完,{datetime.now()}')
-
-def process_new_entries(context):
-    """scan_timer 重扫板块后，用已缓存行情对已加入板块、尚未持仓的股票
-    补做一次入场评估，弥补日线 on_bar 每天仅一次的延迟。
-
-    仅处理当前板块中、本地无持仓且账户无持仓、且不在待确认买入中的标的；
-    需要 context.history 里已有该股票的历史 bar，否则跳过（等首根 on_bar）。
+    两个参数任一为 0 时不生效，交由固定止盈/止损/死叉处理。
     """
-    state = context.state
-    if not isinstance(state, dict):
-        return
-    pending = state.setdefault("pending_buys", {})
-    account_positions = account_positions_by_symbol(context)
-    blocks = getattr(context, "blocks", {})
-    history = getattr(context, "history", None)
-    if history is None:
-        print(f'{datetime.now()}没有历史数据跳出')
-        return
+    cfg = context.pool_cfgs.get(holding.get("pool"), {})
+    trigger = float(cfg.get("trail_trigger") or 0)
+    drawdown = float(cfg.get("trail_drawdown") or 0)
+    if trigger <= 0 or drawdown <= 0:
+        return False
 
-    for block in blocks.values():
-        for symbol in block.symbols:
-            # 已有持仓（本地/账户）或已有待确认买入则跳过，交给 on_bar 管理。
-            if state_store.get_position(state, symbol):
-                continue
-            if symbol in account_positions or symbol in pending:
-                continue
-            block_name = getattr(context, "symbol_to_block", {}).get(symbol)
-            if not block_name:
-                continue
-            block_config = config.get_block_config(block_name)
-            if not block_config.get("allow_new_entry", True):
-                continue
-
-            records = history.get(symbol)
-            if not records:
-                continue
-            bar = records[-1]
-            if strategies.is_filtered_by_name(bar, block_config):
-                continue
-            entered, entry_reason = strategies.entry_signal(records, block_config)
-            if entered:
-                log(
-                    context,
-                    "scan_timer 触发入场: {} 板块{} 原因={}".format(
-                        symbol, block_name, entry_reason
-                    ),
-                )
-                place_buy(context, symbol, block_name, bar)
+    cost = float(holding.get("cost") or 0)
+    peak = float(holding.get("max_price") or 0)
+    if cost <= 0 or peak <= 0:
+        return False
+    if peak / cost - 1 < trigger:
+        return False  # 还没到触发线，不启用
+    if price > peak * (1 - drawdown):
+        return False
+    return _sell(
+        context,
+        symbol,
+        price,
+        "回落止盈（峰值 %.3f，回落 %.2f%%）" % (peak, drawdown * 100),
+    )
 
 
-def scan_timer(context):
-    """实时/仿真模式下的定时扫描回调。"""
-    print(f'scan_timer进入')
-    try:
-        rescan_blocks(context)
-        reconcile_positions(context)
-        # 板块变动后立即尝试建仓，弥补日线 on_bar 每天仅一次的延迟。
-        process_new_entries(context)
-    except Exception as exc:  # noqa: BLE001
-        log(context, "定时扫描异常: {}".format(exc))
-    print(f'scan_timer执行完,{datetime.now()}')
+def _try_exit(context, bar, allow_cross=True):
+    """卖出判定。
 
-def on_bar(context, bars):
-    """掘金 bar 回调。"""
-    print(f'on_bar进入')
-    if not bars:
-        return
-    try:
-        # 先完成一次轻量对账，保证 state 与实际持仓同步。
-        reconcile_positions(context)
+    allow_cross=False 时只判止盈/止损（首根 bar 用）：
+    订阅会回补历史 bar，死叉/回落止盈依赖窗口，首根容易误判；但止盈止损是硬线，
+    跌破止损不该因为"还没攒够 K 线"而拖着。
+    """
+    symbol = str(bar.get("symbol", "")).upper()
+    holding = context.holdings.get(symbol)
+    if not holding:
+        return False
 
-        if not isinstance(bars, (list, tuple)):
-            bars = [bars]
-        for raw_bar in bars:
-            bar = normalize_bar(raw_bar)
-            if isinstance(bar, dict):
-                handle_bar(context, bar)
-    except Exception as exc:  # noqa: BLE001
-        log(context, "on_bar 处理异常: {}".format(exc))
-        log(context, traceback.format_exc())
+    price = float(bar.get("close") or 0)
+    if price <= 0:
+        return False
+    holding["last_price"] = price
+    holding["max_price"] = max(float(holding.get("max_price") or 0), price)
+    holding["last_eob"] = bar.get("eob") or holding.get("last_eob")
 
-    print(f'on_bar执行完,{datetime.now()}')
-
-def on_order_status(context, order):
-    """委托状态变化时记录关键信息。"""
-    try:
-        log(
+    tp = holding.get("tp_price")
+    sl = holding.get("sl_price")
+    cost = float(holding.get("cost") or 0)
+    if tp and price >= float(tp):
+        return _sell(
             context,
-            "订单状态: symbol={} status={} volume={} filled_volume={}".format(
-                getattr(order, "symbol", ""),
-                getattr(order, "status", ""),
-                getattr(order, "volume", ""),
-                getattr(order, "filled_volume", ""),
+            symbol,
+            price,
+            "止盈（现价 %.3f ≥ 止盈价 %.3f，成本 %.3f）" % (price, float(tp), cost),
+        )
+    if sl and price <= float(sl):
+        return _sell(
+            context,
+            symbol,
+            price,
+            "止损（现价 %.3f ≤ 止损价 %.3f，成本 %.3f）" % (price, float(sl), cost),
+        )
+    if not allow_cross:
+        return False
+    if _trail_exit(context, symbol, holding, price):
+        return True
+
+    closes = _bar_closes(context, symbol)
+    need = SLOW_MA + 2
+    if len(closes) < need:
+        _event(
+            context,
+            "死叉判定跳过：滑窗只有 %d 根，至少需要 %d 根" % (len(closes), need),
+            level="WARN",
+            pool=holding.get("pool"),
+            symbol=symbol,
+            key="bars-short|" + symbol,
+        )
+        return False
+    if death_cross(closes, FAST_MA, SLOW_MA):
+        pnl_pct = (price / cost - 1.0) if cost else 0.0
+        # 加 1e-9 容差：10.3/10.0-1 这类浮点误差不应把“恰好 3%”判成越界
+        if DEATH_CROSS_MIN_PNL > 0 and abs(pnl_pct) <= DEATH_CROSS_MIN_PNL + 1e-9:
+            # 浮盈/浮亏都在 ±3% 以内：震荡噪声，死叉不卖，继续持有
+            _event(
+                context,
+                "死叉出现，但浮盈 %+.2f%% 未越过 ±%.0f%% 门槛，暂不卖出（继续持有）"
+                % (pnl_pct * 100, DEATH_CROSS_MIN_PNL * 100),
+                level="INFO",
+                pool=holding.get("pool"),
+                symbol=symbol,
+                key="cross-skip|" + symbol,
+            )
+            return False
+        ma_fast, ma_slow = _ma_pair(closes)
+        return _sell(
+            context,
+            symbol,
+            price,
+            "MA5死叉MA20（浮盈 %+.2f%%，MA5 %.3f / MA20 %.3f，滑窗 %d 根，bar %s）"
+            % (
+                pnl_pct * 100,
+                ma_fast if ma_fast is not None else float("nan"),
+                ma_slow if ma_slow is not None else float("nan"),
+                len(closes),
+                holding.get("last_eob") or bar.get("eob") or "-",
             ),
         )
-    except Exception:  # noqa: BLE001
-        pass
+    return False
 
 
-def on_trade(context, trade):
-    """成交回报；简单记录即可，持仓由 reconcile_positions 对账。"""
+def _entry_signal(context, bar):
+    """判断单根 5 分钟 bar 是否产生买入信号，返回候选 dict 或 None。"""
+    symbol = str(bar.get("symbol", "")).upper()
+    pool = context.symbol_pool.get(symbol)
+    if not pool or symbol in context.holdings:
+        return None
+    if context.exit_cooldown.get(symbol, 0) > _now(context).timestamp():
+        return None
+    cfg = context.pool_cfgs.get(pool)
+    if not cfg:
+        return None
+
+    held_in_pool = len(_pool_held_symbols(context, pool))
+    if held_in_pool >= cfg["max_symbols"]:
+        _event(
+            context,
+            "池内持仓已达上限 %d，跳过买入" % cfg["max_symbols"],
+            level="INFO",
+            pool=pool,
+            symbol=symbol,
+            key="cap|" + pool,
+        )
+        return None
+
+    closes = _bar_closes(context, symbol)
+    if len(closes) < MID_MA + 1:
+        return None
+    if not golden_cross(closes, FAST_MA, MID_MA):
+        return None
+    if not is_ma_rising(closes, FAST_MA):
+        return None
+    if not _trend_ma_up(context, symbol):
+        _event(
+            context,
+            "5分钟金叉但%sMA%d未向上，暂不买入" % (_trend_label(), TREND_MA),
+            level="INFO",
+            pool=pool,
+            symbol=symbol,
+            key="daily-block|" + symbol,
+        )
+        return None
+
+    price = float(bar.get("close") or 0)
+    if price <= 0:
+        return None
+    return {
+        "symbol": symbol,
+        "pool": pool,
+        "price": price,
+        "strength": cross_strength(closes, FAST_MA, MID_MA),
+    }
+
+
+def _try_buy(context, candidate):
+    symbol = candidate["symbol"]
+    pool = candidate["pool"]
+    cfg = context.pool_cfgs.get(pool)
+    if not cfg or symbol in context.holdings:
+        return False
+
+    held_in_pool = len(_pool_held_symbols(context, pool))
+    if held_in_pool >= cfg["max_symbols"]:
+        return False
+
+    price = float(candidate["price"])
+    lots = int(float(cfg["buy_amount"]) // (price * BUY_LOT))
+    if lots < 1:
+        _event(
+            context,
+            "单只买入金额 %.0f 不足一手（现价 %.3f，一手需 %.0f）"
+            % (cfg["buy_amount"], price, price * BUY_LOT),
+            level="WARN",
+            pool=pool,
+            symbol=symbol,
+            key="lot|" + symbol,
+        )
+        return False
+    volume = lots * BUY_LOT
+
     try:
-        log(context, "成交回报: {}".format(trade))
-    except Exception:  # noqa: BLE001
-        pass
+        _order_volume(
+            symbol=symbol,
+            volume=volume,
+            side=OrderSide_Buy,
+            order_type=OrderType_Market,
+            position_effect=PositionEffect_Open,
+            price=round(price, 3),
+        )
+    except Exception as exc:
+        _event(
+            context,
+            "买入委托失败: %s" % exc,
+            level="ERROR",
+            pool=pool,
+            symbol=symbol,
+            key="buy-err|" + symbol,
+        )
+        return False
+
+    tp_price, sl_price = _exit_prices(price, cfg)
+    context.holdings[symbol] = {
+        "pool": pool,
+        "volume": volume,
+        "cost": price,
+        "last_price": price,
+        "tp_price": tp_price,
+        "sl_price": sl_price,
+        "bought_at": _now(context).timestamp(),
+        "max_price": price,
+    }
+    record = context.bought_today.setdefault(
+        symbol, {"date": _today(context), "volume": 0}
+    )
+    record["date"] = _today(context)
+    record["volume"] = int(record.get("volume") or 0) + volume
+    context.store.add_trade(
+        pool, symbol, "BUY", volume, price, "MA5金叉MA10+日线30MA向上"
+    )
+    tp_price = context.holdings[symbol]["tp_price"]
+    sl_price = context.holdings[symbol]["sl_price"]
+    context.last_snapshot = 0.0  # 标记为待刷新，由本轮 on_bar 末尾统一写库
+    _event(
+        context,
+        "买入 %d 股 @%.3f（金额约 %.0f，止盈 %s / 止损 %s）"
+        % (
+            volume,
+            price,
+            price * volume,
+            "%.3f" % tp_price if tp_price else "未设",
+            "%.3f" % sl_price if sl_price else "未设",
+        ),
+        pool=pool,
+        symbol=symbol,
+        key="buy|" + symbol,
+        every=0,
+    )
+    return True
 
 
-# ---------------------------------------------------------------------------
-# 掘金运行入口：固定使用标准 run() 格式，参数直接写在下方。
-# ---------------------------------------------------------------------------
+# ==================== 生命周期 ====================
 
-if __name__ == '__main__':
-    '''
-    strategy_id策略ID, 由系统生成
-    filename文件名, 请与本文件名保持一致
-    mode运行模式, 实时模式:MODE_LIVE回测模式:MODE_BACKTEST
-    token绑定计算机的ID, 可在系统设置-密钥管理中生成
-    backtest_start_time回测开始时间
-    backtest_end_time回测结束时间
-    backtest_adjust股票复权方式, 不复权:ADJUST_NONE前复权:ADJUST_PREV后复权:ADJUST_POST
-    backtest_initial_cash回测初始资金
-    backtest_commission_ratio回测佣金比例
-    backtest_slippage_ratio回测滑点比例
-    backtest_match_mode市价撮合模式，以下一tick/bar开盘价撮合:0，以当前tick/bar收盘价撮合：1
-    '''
-    run(strategy_id='1dbf78c6-9a45-11f1-9acd-00090faa0001',
-        filename='main.py',
-        mode=MODE_LIVE,
-        # 掘金 token 从环境变量读取，避免明文写入代码/版本库。
-        # 运行前请设置：Windows -> set GM_TOKEN=你的token
-        #              Linux/Mac -> export GM_TOKEN=你的token
-        token=os.environ.get("GM_TOKEN"),
-        backtest_start_time='2020-11-01 08:00:00',
-        backtest_end_time='2020-11-10 16:00:00',
-        backtest_adjust=ADJUST_PREV,
-        backtest_initial_cash=10000000,
-        backtest_commission_ratio=0.0001,
-        backtest_slippage_ratio=0.0001,
-        backtest_match_mode=1)
+
+def init(context):
+    context.store = Store(os.path.join(BASE_DIR, "trader_state.db"))
+    context.pool_cfgs = {}
+    context.pool_symbols = {}
+    context.symbol_pool = {}
+    context.holdings = {}
+    context.subscribed = set()
+    context.daily_cache = {}
+    context.event_ts = {}
+    context.exit_cooldown = {}
+    context.bought_today = {}
+    context.trade_date = ""
+    context.missing_since = {}
+    context.missing_count = {}
+    context.seen_position = set()
+    context.warmup_done = set()
+    context.tdx_sync_done = 0.0
+    context.universe_dirty = False
+    context.pool_add_done = 0.0
+    context.manual_pool_map = context.store.get_meta("manual_pool_map", {}) or {}
+    context.last_param_reload = 0.0
+    context.last_snapshot = 0.0
+    context.last_equity = 0.0
+
+    _reset_daily_state(context)
+    if BAR_COUNT < TREND_MA + 1:
+        _event(
+            context,
+            "BAR_COUNT=%d 小于趋势均线所需 %d，趋势条件会一直不满足"
+            % (BAR_COUNT, TREND_MA + 1),
+            level="WARN",
+            key="bar-count",
+        )
+    _load_params(context, force=True)
+    _load_universe(context, force=True)
+    _subscribe_symbols(context, sorted(context.symbol_pool.keys()))
+    _rebuild_holdings_from_positions(context)
+    _snapshot(context, force=True)
+    _maybe_handle_tdx_request(context)
+    _maybe_handle_pool_add(context)
+
+    global _LIVE_CONTEXT
+    _LIVE_CONTEXT = context
+    try:
+        timer(timer_func=ui_refresh, period=UI_REFRESH_MS, start_delay=0)
+    except Exception as exc:
+        _event(
+            context,
+            "未启用界面定时刷新（当前模式或 SDK 不支持 timer）: %s" % exc,
+            level="WARN",
+            key="timer-unsupported",
+        )
+
+    schedule(schedule_func=pre_open_prepare, date_rule="1d", time_rule="09:15:00")
+    try:
+        schedule(
+            schedule_func=record_equity_close, date_rule="1d", time_rule="15:05:00"
+        )
+    except Exception as exc:
+        _event(
+            context,
+            "未启用收盘权益定格（当前模式或 SDK 不支持 schedule）: %s" % exc,
+            level="WARN",
+            key="equity-sched",
+        )
+    _event(
+        context,
+        "策略启动完成：池 %d 个，标的 %d 个，5分钟bar=%s"
+        % (len(context.pool_symbols), len(context.symbol_pool), BAR_FREQUENCY),
+        key="start",
+        every=0,
+    )
+
+
+def pre_open_prepare(context):
+    """每个交易日开盘前：重新加载参数与池成分、清掉日线缓存（按新交易日重算 MA30）。"""
+    context.daily_cache = {}
+    context.bought_today = {}
+    context.trade_date = _today(context)
+    _load_params(context, force=True)
+    _sync_universe_from_tdx(context, reason="盘前")
+    _load_universe(context, force=True)
+    _refresh_universe_after_subscribe(context)
+    _rebuild_holdings_from_positions(context)
+    _record_equity(context, force=True)  # 盘前先落一条当日起始权益
+    _event(
+        context, "盘前准备完成：池 %s" % context.pool_symbols, key="preopen", every=0
+    )
+
+
+def on_bar(context, bars):
+    _reset_daily_state(context)
+    _load_params(context)
+
+    normalized = []
+    for raw in _iter_bars(bars):
+        bar = _to_record(raw, BAR_KEYS)
+        if not bar:
+            _event(
+                context,
+                "on_bar 收到无法解析的 bar 类型: %s" % type(raw).__name__,
+                level="WARN",
+                key="bar-bad-type",
+            )
+            continue
+        if not isinstance(raw, dict):
+            _event(
+                context,
+                "on_bar 收到非 dict 的 bar（%s），已按字段转为 dict"
+                % type(raw).__name__,
+                level="INFO",
+                key="bar-type-info",
+            )
+        normalized.append(bar)
+    if not normalized:
+        return
+
+    # 启动/补订阅后每只票的第一根 bar 只建立跟踪，不判定买卖：
+    # 订阅时 SDK 会回补历史 bar，直接判定会用"过去的死叉"在开盘瞬间卖出。
+    tradable = []
+    for bar in normalized:
+        symbol = str(bar.get("symbol", "")).upper()
+        if symbol not in context.warmup_done:
+            context.warmup_done.add(symbol)
+            holding = context.holdings.get(symbol)
+            if holding:
+                price = float(bar.get("close") or 0)
+                if price > 0:
+                    holding["last_price"] = price
+                    holding["max_price"] = max(
+                        float(holding.get("max_price") or 0), price
+                    )
+                holding["last_eob"] = bar.get("eob") or holding.get("last_eob")
+                # 首根 bar 也判止盈/止损（跌破止损不能等），只是不判死叉/回落
+                if _try_exit(context, bar, allow_cross=False):
+                    continue
+            _event(
+                context,
+                "首根 bar 仅建立跟踪，本轮不判定买卖（防回补数据误触发）",
+                pool=(holding or {}).get("pool", ""),
+                symbol=symbol,
+                key="warmup|" + symbol,
+            )
+            continue
+        tradable.append(bar)
+
+    for bar in tradable:
+        _try_exit(context, bar)
+
+    candidates = []
+    for bar in tradable:
+        signal = _entry_signal(context, bar)
+        if signal:
+            candidates.append(signal)
+
+    # 同一批里多个标的触发时，按金叉强度排序，先买信号更强的
+    candidates.sort(key=lambda item: item["strength"], reverse=True)
+    for candidate in candidates:
+        _try_buy(context, candidate)
+
+    _snapshot(context)
+
+
+# ==================== 入口 ====================
+
+
+def main():
+    token = load_token()
+    if not token:
+        print(
+            "未找到可用 token：请在 %s 里只写一行 token（或用环境变量 %s），"
+            "不要保留中文注释行" % (TOKEN_FILE, TOKEN_ENV)
+        )
+        return
+    print("使用 token: %s（长度 %d）" % (_mask(token), len(token)))
+    if STRATEGY_ID == "REPLACE_WITH_STRATEGY_ID":
+        print("请先把 STRATEGY_ID 改成终端里该策略的策略ID")
+        return
+
+    global ACCOUNT_ID
+    ACCOUNT_ID = load_account_id()
+    if MODE == "live":
+        if ACCOUNT_ID:
+            print("使用账户: %s（下单以 account 参数指定）" % _mask(ACCOUNT_ID))
+            print("提示：请确认终端【策略设置】已关联该账户，否则委托会被拒")
+        else:
+            print("未配置账户 ID：将使用终端【策略设置】里关联的默认账户")
+    else:
+        print("回测模式：使用回测虚拟账户，不需要 account.local")
+
+    if MODE == "backtest":
+        run(
+            strategy_id=STRATEGY_ID,
+            filename=os.path.basename(__file__),
+            mode=MODE_BACKTEST,
+            token=token,
+            backtest_start_time=BACKTEST_START,
+            backtest_end_time=BACKTEST_END,
+            backtest_initial_cash=BACKTEST_CASH,
+            backtest_commission_ratio=BACKTEST_COMMISSION,
+            backtest_slippage_ratio=BACKTEST_SLIPPAGE,
+            backtest_adjust=ADJUST_PREV,
+        )
+    else:
+        run(
+            strategy_id=STRATEGY_ID,
+            filename=os.path.basename(__file__),
+            mode=MODE_LIVE,
+            token=token,
+        )
+
+
+if __name__ == "__main__":
+    main()

@@ -1,161 +1,381 @@
 # -*- coding: utf-8 -*-
-"""持仓元数据持久化。
+"""策略与窗体之间的共享状态层（SQLite，本地单文件，无第三方依赖）。
 
-掘金账户本身能查到持仓，但无法直接知道“该持仓来自哪个通达信板块”。
-本模块把持仓与来源板块、当时的策略参数快照保存在 state.json 中，
-策略重启后仍能按买入时所属板块的参数管理卖出、止盈止损。
+设计要点：
+    * 策略进程写：持仓快照、账户概览、成交、事件、池成分数量
+    * 窗体进程写：池参数（可交易个数、单只买入金额、止盈/止损百分比）
+    * 两边只通过本文件读写，互不 import 对方，避免与 gm SDK 耦合
+    * WAL 模式 + busy_timeout，满足"策略写、窗体读"的并发场景
 """
 
-import datetime
 import json
 import os
+import sqlite3
 import threading
+from datetime import datetime
 
-import config
+DB_FILENAME = "trader_state.db"
 
-_lock = threading.RLock()
+# 首次运行时写入的示例池参数；名称要与终端【交易工具】-【标的池】里的池名一致
+DEFAULT_POOLS = [
+    {
+        "pool_name": "池A",
+        "max_symbols": 3,
+        "buy_amount": 10000.0,
+        "take_profit": 0.08,
+        "stop_loss": 0.04,
+    },
+    {
+        "pool_name": "池B",
+        "max_symbols": 2,
+        "buy_amount": 20000.0,
+        "take_profit": 0.10,
+        "stop_loss": 0.05,
+    },
+]
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS pools (
+    pool_name   TEXT PRIMARY KEY,
+    max_symbols INTEGER NOT NULL DEFAULT 3,
+    buy_amount  REAL    NOT NULL DEFAULT 10000,
+    take_profit REAL    NOT NULL DEFAULT 0.08,
+    stop_loss   REAL    NOT NULL DEFAULT 0.04,
+    trail_trigger  REAL NOT NULL DEFAULT 0,
+    trail_drawdown REAL NOT NULL DEFAULT 0,
+    blk_file    TEXT,
+    updated_at  TEXT
+);
+CREATE TABLE IF NOT EXISTS positions (
+    symbol     TEXT PRIMARY KEY,
+    pool       TEXT,
+    volume     INTEGER,
+    available  INTEGER,
+    sellable   INTEGER,
+    volume_today INTEGER,
+    cost       REAL,
+    price      REAL,
+    fpnl       REAL,
+    fpnl_pct   REAL,
+    tp_price   REAL,
+    sl_price   REAL,
+    updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS account (
+    id           INTEGER PRIMARY KEY CHECK (id = 1),
+    nav          REAL,
+    available    REAL,
+    market_value REAL,
+    updated_at   TEXT
+);
+CREATE TABLE IF NOT EXISTS trades (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts     TEXT,
+    pool   TEXT,
+    symbol TEXT,
+    side   TEXT,
+    volume INTEGER,
+    price  REAL,
+    amount REAL,
+    reason TEXT
+);
+CREATE TABLE IF NOT EXISTS events (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts      TEXT,
+    level   TEXT,
+    pool    TEXT,
+    symbol  TEXT,
+    message TEXT
+);
+CREATE TABLE IF NOT EXISTS equity (
+    date         TEXT PRIMARY KEY,
+    nav          REAL,
+    available    REAL,
+    market_value REAL,
+    updated_at   TEXT
+);
+CREATE TABLE IF NOT EXISTS meta (
+    key        TEXT PRIMARY KEY,
+    value      TEXT,
+    updated_at TEXT
+);
+"""
 
 
-def _empty_state():
-    return {
-        "version": 1,
-        "updated_at": None,
-        "positions": {},
-        "daily": {},
-    }
+def now_text():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _normalize_state(state):
-    """把历史状态中的空字段统一成 dict，兼容旧版或手工编辑产生的 null。"""
-    for key in ("positions", "daily", "pending_buys"):
-        if not isinstance(state.get(key), dict):
-            state[key] = {}
+def db_path(base_dir=None):
+    base = base_dir or os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base, DB_FILENAME)
 
 
-def load_state():
-    """从磁盘读取状态；文件缺失或损坏时返回空状态。"""
-    with _lock:
-        if not os.path.exists(config.STATE_FILE):
-            return _empty_state()
+class Store(object):
+    """一个实例对应一个 DB 文件；每线程持有独立连接。"""
+
+    def __init__(self, path=None, seed=True):
+        self.path = path or db_path()
+        self._local = threading.local()
+        self._init_db(seed=seed)
+
+    # ---------- 连接管理 ----------
+
+    def conn(self):
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = sqlite3.connect(self.path, timeout=10)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=8000")
+            self._local.conn = conn
+        return conn
+
+    def _init_db(self, seed=True):
+        conn = self.conn()
+        conn.executescript(SCHEMA)
+        conn.commit()
+
+        # 旧库升级：补 sellable / volume_today 两列（当日可卖、今仓）
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(positions)")}
+        if "sellable" not in cols:
+            conn.execute("ALTER TABLE positions ADD COLUMN sellable INTEGER DEFAULT 0")
+        if "volume_today" not in cols:
+            conn.execute("ALTER TABLE positions ADD COLUMN volume_today INTEGER DEFAULT 0")
+
+        # 旧库升级：pools 补 blk_file（该池对应的通达信板块文件名）
+        pool_cols = {row[1] for row in conn.execute("PRAGMA table_info(pools)")}
+        if "blk_file" not in pool_cols:
+            conn.execute("ALTER TABLE pools ADD COLUMN blk_file TEXT")
+        if "trail_trigger" not in pool_cols:
+            conn.execute("ALTER TABLE pools ADD COLUMN trail_trigger REAL DEFAULT 0")
+        if "trail_drawdown" not in pool_cols:
+            conn.execute("ALTER TABLE pools ADD COLUMN trail_drawdown REAL DEFAULT 0")
+        conn.commit()
+        if seed:
+            row = conn.execute("SELECT COUNT(*) AS n FROM pools").fetchone()
+            if row["n"] == 0:
+                for pool in DEFAULT_POOLS:
+                    self.upsert_pool(pool)
+
+    def close(self):
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            conn.close()
+            self._local.conn = None
+
+    # ---------- 池参数 ----------
+
+    def load_pools(self):
+        rows = (
+            self.conn()
+            .execute(
+                "SELECT pool_name, max_symbols, buy_amount, take_profit, stop_loss, "
+                "trail_trigger, trail_drawdown, blk_file "
+                "FROM pools ORDER BY pool_name"
+            )
+            .fetchall()
+        )
+        return [dict(row) for row in rows]
+
+    def upsert_pool(self, pool):
+        sql = (
+            "INSERT INTO pools(pool_name, max_symbols, buy_amount, take_profit, stop_loss, "
+            "trail_trigger, trail_drawdown, blk_file, updated_at) VALUES(?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(pool_name) DO UPDATE SET "
+            "max_symbols=excluded.max_symbols, buy_amount=excluded.buy_amount, "
+            "take_profit=excluded.take_profit, stop_loss=excluded.stop_loss, "
+            "trail_trigger=excluded.trail_trigger, trail_drawdown=excluded.trail_drawdown, "
+            "blk_file=excluded.blk_file, updated_at=excluded.updated_at"
+        )
+        conn = self.conn()
+        conn.execute(
+            sql,
+            (
+                pool["pool_name"],
+                int(pool["max_symbols"]),
+                float(pool["buy_amount"]),
+                float(pool["take_profit"]),
+                float(pool["stop_loss"]),
+                float(pool.get("trail_trigger") or 0),
+                float(pool.get("trail_drawdown") or 0),
+                (pool.get("blk_file") or "").strip() or None,
+                now_text(),
+            ),
+        )
+        conn.commit()
+
+    def delete_pool(self, pool_name):
+        conn = self.conn()
+        conn.execute("DELETE FROM pools WHERE pool_name=?", (pool_name,))
+        conn.commit()
+
+    # ---------- 持仓快照 ----------
+
+    def replace_positions(self, rows):
+        """整表替换：策略每轮把当前全部持仓写进来，窗体只读。"""
+        conn = self.conn()
+        ts = now_text()
+        with conn:
+            conn.execute("DELETE FROM positions")
+            conn.executemany(
+                "INSERT INTO positions(symbol, pool, volume, available, sellable, volume_today, "
+                "cost, price, fpnl, fpnl_pct, tp_price, sl_price, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                [
+                    (
+                        r["symbol"],
+                        r.get("pool"),
+                        int(r.get("volume") or 0),
+                        int(r.get("available") or 0),
+                        int(r.get("sellable") or 0),
+                        int(r.get("volume_today") or 0),
+                        float(r.get("cost") or 0),
+                        float(r.get("price") or 0),
+                        float(r.get("fpnl") or 0),
+                        float(r.get("fpnl_pct") or 0),
+                        float(r.get("tp_price") or 0),
+                        float(r.get("sl_price") or 0),
+                        ts,
+                    )
+                    for r in rows
+                ],
+            )
+
+    def read_positions(self):
+        rows = (
+            self.conn()
+            .execute("SELECT * FROM positions ORDER BY pool, symbol")
+            .fetchall()
+        )
+        return [dict(row) for row in rows]
+
+    # ---------- 账户概览 ----------
+
+    def save_account(self, nav=None, available=None, market_value=None):
+        conn = self.conn()
+        conn.execute(
+            "INSERT INTO account(id, nav, available, market_value, updated_at) VALUES(1,?,?,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET nav=excluded.nav, available=excluded.available, "
+            "market_value=excluded.market_value, updated_at=excluded.updated_at",
+            (nav, available, market_value, now_text()),
+        )
+        conn.commit()
+
+    def read_account(self):
+        row = self.conn().execute("SELECT * FROM account WHERE id=1").fetchone()
+        return dict(row) if row else None
+
+    # ---------- 成交与事件 ----------
+
+    def upsert_equity(self, date, nav, available=None, market_value=None):
+        """写入/更新某一天的账户总权益：同一天多次调用只保留最新值。"""
+        self.conn().execute(
+            "INSERT OR REPLACE INTO equity "
+            "(date, nav, available, market_value, updated_at) VALUES (?,?,?,?,?)",
+            (
+                str(date),
+                float(nav),
+                None if available is None else float(available),
+                None if market_value is None else float(market_value),
+                now_text(),
+            ),
+        )
+        self.conn().commit()
+
+    def read_equity(self, limit=365):
+        """按日期升序读取每日权益（默认最近 365 天）。"""
+        rows = (
+            self.conn()
+            .execute(
+                "SELECT date, nav, available, market_value, updated_at "
+                "FROM equity ORDER BY date ASC"
+            )
+            .fetchall()
+        )
+        data = [dict(row) for row in rows]
+        if limit and len(data) > int(limit):
+            data = data[-int(limit):]
+        return data
+
+    def add_trade(self, pool, symbol, side, volume, price, reason=""):
+        conn = self.conn()
+        amount = float(volume) * float(price)
+        conn.execute(
+            "INSERT INTO trades(ts, pool, symbol, side, volume, price, amount, reason) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (now_text(), pool, symbol, side, int(volume), float(price), amount, reason),
+        )
+        conn.commit()
+
+    def read_trades(self, limit=200):
+        rows = (
+            self.conn()
+            .execute("SELECT * FROM trades ORDER BY id DESC LIMIT ?", (int(limit),))
+            .fetchall()
+        )
+        return [dict(row) for row in rows]
+
+    def last_buy(self, symbol):
+        """最近一条该标的的买入成交，用于反推买入时的标的池。"""
+        row = (
+            self.conn()
+            .execute(
+                "SELECT * FROM trades WHERE symbol=? AND side='BUY' "
+                "ORDER BY id DESC LIMIT 1",
+                (str(symbol).upper(),),
+            )
+            .fetchone()
+        )
+        return dict(row) if row else None
+
+    def last_buy_event(self, symbol):
+        """最近一条该标的的买入事件，消息里带买入当时的止盈/止损价。"""
+        row = (
+            self.conn()
+            .execute(
+                "SELECT * FROM events WHERE symbol=? AND message LIKE '买入 %' "
+                "ORDER BY id DESC LIMIT 1",
+                (str(symbol).upper(),),
+            )
+            .fetchone()
+        )
+        return dict(row) if row else None
+
+    def add_event(self, message, level="INFO", pool="", symbol=""):
+        conn = self.conn()
+        conn.execute(
+            "INSERT INTO events(ts, level, pool, symbol, message) VALUES(?,?,?,?,?)",
+            (now_text(), level, pool, symbol, message),
+        )
+        conn.commit()
+
+    def read_events(self, limit=200):
+        rows = (
+            self.conn()
+            .execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (int(limit),))
+            .fetchall()
+        )
+        return [dict(row) for row in rows]
+
+    # ---------- 元数据（JSON） ----------
+
+    def set_meta(self, key, value):
+        conn = self.conn()
+        conn.execute(
+            "INSERT INTO meta(key, value, updated_at) VALUES(?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (key, json.dumps(value, ensure_ascii=False), now_text()),
+        )
+        conn.commit()
+
+    def get_meta(self, key, default=None):
+        row = (
+            self.conn().execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        )
+        if not row:
+            return default
         try:
-            with open(config.STATE_FILE, "r", encoding="utf-8") as f:
-                state = json.load(f)
-            if not isinstance(state, dict):
-                return _empty_state()
-            _normalize_state(state)
-            return state
-        except Exception as exc:  # noqa: BLE001
-            print("[state_store] 读取状态失败，使用空状态: {}".format(exc))
-            return _empty_state()
-
-
-def save_state(state):
-    """原子写入状态文件，降低交易中断时文件损坏的概率。"""
-    with _lock:
-        state = state or _empty_state()
-        state["updated_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        tmp_path = config.STATE_FILE + ".tmp"
-        try:
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(state, f, ensure_ascii=False, indent=2)
-            os.replace(tmp_path, config.STATE_FILE)
-        except Exception as exc:  # noqa: BLE001
-            print("[state_store] 保存状态失败: {}".format(exc))
-
-
-def position_snapshot(block_name, block_config, pool_type="block"):
-    """复制与持仓管理相关的板块参数，并记录持仓来源类型。"""
-    keys = (
-        "max_positions",
-        "per_stock_value",
-        "block_capital_limit",
-        "entry_type",
-        "entry_params",
-        "exit_type",
-        "exit_params",
-        "stop_loss_pct",
-        "take_profit_pct",
-        "trailing_drawdown_pct",
-        "trailing_activate_at_pct",
-    )
-    return {
-        "block_name": (block_name or "").upper(),
-        "pool_type": pool_type,
-        "params": {key: block_config.get(key) for key in keys},
-    }
-
-
-def get_position(state, symbol):
-    """返回 symbol 的本地持仓元数据，不存在返回 None。"""
-    positions = state.get("positions")
-    if not isinstance(positions, dict):
-        return None
-    return positions.get(symbol)
-
-
-def set_position(state, symbol, position):
-    """写入或更新 symbol 的本地持仓元数据。"""
-    positions = state.get("positions")
-    if not isinstance(positions, dict):
-        positions = {}
-        state["positions"] = positions
-    positions[symbol] = position
-
-
-def remove_position(state, symbol):
-    """删除 symbol 的本地持仓元数据。"""
-    positions = state.get("positions")
-    if isinstance(positions, dict):
-        positions.pop(symbol, None)
-
-
-def update_peak_price(state, symbol, price):
-    """更新持仓以来最高价。"""
-    pos = get_position(state, symbol)
-    if pos is None:
-        return
-    if not pos.get("peak_price") or price > pos["peak_price"]:
-        pos["peak_price"] = price
-
-
-def today_key():
-    """返回本地交易日/自然日字符串。"""
-    return datetime.date.today().strftime("%Y-%m-%d")
-
-
-def daily_counter(state, key):
-    """返回当日某指标计数。"""
-    daily = state.get("daily")
-    if not isinstance(daily, dict):
-        return 0
-    day = daily.get(today_key())
-    if not isinstance(day, dict):
-        return 0
-    return day.get(key, 0)
-
-
-def increment_daily_counter(state, key, amount=1):
-    """增加当日某指标计数。"""
-    day = today_key()
-    daily = state.get("daily")
-    if not isinstance(daily, dict):
-        daily = {}
-        state["daily"] = daily
-    day_data = daily.get(day)
-    if not isinstance(day_data, dict):
-        day_data = {}
-        daily[day] = day_data
-    daily[day][key] = daily[day].get(key, 0) + amount
-    return daily[day][key]
-
-
-def reset_daily_counters_if_new_day(state):
-    """自然日切换时清理旧日计数。"""
-    daily = state.get("daily")
-    if not isinstance(daily, dict):
-        daily = {}
-        state["daily"] = daily
-    today = today_key()
-    old_keys = [key for key in daily if key != today]
-    for key in old_keys:
-        daily.pop(key, None)
+            return json.loads(row["value"])
+        except (TypeError, ValueError):
+            return default

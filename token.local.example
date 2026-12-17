@@ -1,0 +1,4 @@
+# token 配置示例：复制本文件为 token.local，然后把最后一行的占位符换成你的 token
+# 以 # 开头的行会被忽略，可以保留；token 只允许一行、纯 ASCII、不含空格
+# 也可以不用本文件，改用环境变量 GM_TOKEN（优先级更高）
+token.local=PASTE_YOUR_TOKEN_HERE

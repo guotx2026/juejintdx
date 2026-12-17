@@ -1,0 +1,4 @@
+# GM account id: copy it from terminal [Account Management] (NOT strategy id)
+# env GM_ACCOUNT_ID overrides this file; lines starting with # are ignored
+# this file is git-ignored; keep one line only
+account.local=PASTE_YOUR_ACCOUNT_ID

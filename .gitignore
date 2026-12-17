@@ -1,10 +1,7 @@
-# 运行时缓存与字节码
 __pycache__/
 *.pyc
-gmcache/
-
-# 运行期状态（持仓/待确认买入等，会频繁变化，不属于代码备份）
-state.json
-
-# 本地环境变量（含敏感 token，切勿提交；仅提交 .env.example）
-.env
+token.local
+trader_state.db
+trader_state.db-wal
+trader_state.db-shm
+account.local
