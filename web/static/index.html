@@ -823,7 +823,7 @@ const URL_PARAMS = new URLSearchParams(window.location.search);
 const MOCK = URL_PARAMS.get("mock") === "1";
 const SSE_DISABLED = URL_PARAMS.get("sse") === "0";
 const API_BASE = (URL_PARAMS.get("api") ||
-  (window.location.port === "8770" ? window.location.origin : "http://127.0.0.1:8770")
+  (window.location.protocol === "file:" ? "http://127.0.0.1:8770" : window.location.origin)
 ).replace(/\/+$/, "");
 
 const SSE_TIMEOUT_MS = 15000;
