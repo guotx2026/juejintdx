@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS positions (
     fpnl_pct   REAL,
     tp_price   REAL,
     sl_price   REAL,
+    prev_close REAL,
+    prev_close_source TEXT,
     updated_at TEXT
 );
 CREATE TABLE IF NOT EXISTS account (
@@ -66,6 +68,7 @@ CREATE TABLE IF NOT EXISTS account (
     nav          REAL,
     available    REAL,
     market_value REAL,
+    nav_source   TEXT,
     updated_at   TEXT
 );
 CREATE TABLE IF NOT EXISTS trades (
@@ -142,6 +145,16 @@ class Store(object):
             conn.execute("ALTER TABLE positions ADD COLUMN sellable INTEGER DEFAULT 0")
         if "volume_today" not in cols:
             conn.execute("ALTER TABLE positions ADD COLUMN volume_today INTEGER DEFAULT 0")
+        # 旧库升级：补 prev_close / prev_close_source（复权昨收及其来源）
+        if "prev_close" not in cols:
+            conn.execute("ALTER TABLE positions ADD COLUMN prev_close REAL")
+        if "prev_close_source" not in cols:
+            conn.execute("ALTER TABLE positions ADD COLUMN prev_close_source TEXT")
+
+        # 旧库升级：account 补 nav_source（counter / fallback / none）
+        account_cols = {row[1] for row in conn.execute("PRAGMA table_info(account)")}
+        if "nav_source" not in account_cols:
+            conn.execute("ALTER TABLE account ADD COLUMN nav_source TEXT")
 
         # 旧库升级：pools 补 blk_file（该池对应的通达信板块文件名）
         pool_cols = {row[1] for row in conn.execute("PRAGMA table_info(pools)")}
@@ -220,8 +233,9 @@ class Store(object):
             conn.execute("DELETE FROM positions")
             conn.executemany(
                 "INSERT INTO positions(symbol, pool, volume, available, sellable, volume_today, "
-                "cost, price, fpnl, fpnl_pct, tp_price, sl_price, updated_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "cost, price, fpnl, fpnl_pct, tp_price, sl_price, prev_close, "
+                "prev_close_source, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 [
                     (
                         r["symbol"],
@@ -236,6 +250,10 @@ class Store(object):
                         float(r.get("fpnl_pct") or 0),
                         float(r.get("tp_price") or 0),
                         float(r.get("sl_price") or 0),
+                        None
+                        if r.get("prev_close") is None
+                        else float(r.get("prev_close")),
+                        r.get("prev_close_source") or None,
                         ts,
                     )
                     for r in rows
@@ -252,13 +270,15 @@ class Store(object):
 
     # ---------- 账户概览 ----------
 
-    def save_account(self, nav=None, available=None, market_value=None):
+    def save_account(self, nav=None, available=None, market_value=None, nav_source=None):
         conn = self.conn()
         conn.execute(
-            "INSERT INTO account(id, nav, available, market_value, updated_at) VALUES(1,?,?,?,?) "
+            "INSERT INTO account(id, nav, available, market_value, nav_source, updated_at) "
+            "VALUES(1,?,?,?,?,?) "
             "ON CONFLICT(id) DO UPDATE SET nav=excluded.nav, available=excluded.available, "
-            "market_value=excluded.market_value, updated_at=excluded.updated_at",
-            (nav, available, market_value, now_text()),
+            "market_value=excluded.market_value, nav_source=excluded.nav_source, "
+            "updated_at=excluded.updated_at",
+            (nav, available, market_value, nav_source, now_text()),
         )
         conn.commit()
 
@@ -368,6 +388,24 @@ class Store(object):
             (key, json.dumps(value, ensure_ascii=False), now_text()),
         )
         conn.commit()
+
+    def set_meta_many(self, values):
+        """一次事务写入多个 meta 键（UI 状态上报合并写，减少提交次数）。"""
+        if not values:
+            return
+        conn = self.conn()
+        ts = now_text()
+        rows = [
+            (str(key), json.dumps(value, ensure_ascii=False), ts)
+            for key, value in values.items()
+        ]
+        with conn:
+            conn.executemany(
+                "INSERT INTO meta(key, value, updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+                "updated_at=excluded.updated_at",
+                rows,
+            )
 
     def get_meta(self, key, default=None):
         row = (

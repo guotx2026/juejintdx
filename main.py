@@ -26,6 +26,7 @@
 import os
 import re
 import sys
+from datetime import datetime
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
@@ -107,6 +108,12 @@ POSITION_SYNC_GRACE_SECONDS = (
     300  # 成交后柜台持仓可能延迟返回，这段时间内不清理持仓跟踪
 )
 UI_REFRESH_MS = 3000  # 界面刷新定时器（毫秒）：实时/仿真下每 3 秒刷一次持仓快照
+
+# 最小补丁总开关：环境变量 UI_EXPORT=0 时跳过全部新增的 UI 状态写入，
+# 策略行为与打补丁前一致，可一键回退（建表/加列为幂等结构升级，不受此开关影响）。
+UI_EXPORT = (os.getenv("UI_EXPORT", "").strip().lower() not in ("0", "false", "off", "no"))
+UI_EXPORT_VERSION = "v0.1-ui-patch"
+PREV_CLOSE_SNAPSHOT_MAX_GAP_DAYS = 4  # 收盘快照只在最近 4 个自然日内可当昨收，跨长假按缺失处理
 
 # 回测参数（MODE='backtest' 时生效）
 BACKTEST_START = "2024-01-01 09:30:00"
@@ -453,6 +460,280 @@ def _event(
         )
     except Exception:
         pass
+
+
+# ==================== UI 状态上报（最小补丁） ====================
+# 新增写入只发生在 init / 盘前准备 / 收盘定格 / 快照四处；on_bar 只做内存赋值。
+# 所有新增写入都受 UI_EXPORT 总开关控制，失败只记 write_degraded，不影响交易主流程。
+
+
+def _ts_text(value):
+    """把 datetime / 字符串统一成 'YYYY-MM-DD HH:MM:SS'；None 保持 None。"""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    try:
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return str(value)
+
+
+def _positive_float(value):
+    try:
+        price = float(value)
+    except (TypeError, ValueError):
+        return None
+    return price if price > 0 else None
+
+
+def _meta_write(context, values):
+    """一次事务写多个 meta 键；UI_EXPORT=0 或失败时返回 False，不抛异常。"""
+    if not UI_EXPORT or not values:
+        return False
+    try:
+        context.store.set_meta_many(values)
+        return True
+    except Exception as exc:
+        try:
+            context.store.set_meta_many(
+                {
+                    "write_degraded": {
+                        "at": _ts_text(_now(context)),
+                        "error": str(exc)[:200],
+                    }
+                }
+            )
+        except Exception:
+            pass
+        return False
+
+
+def _heartbeat(context):
+    """心跳与最后 bar 时间：只读内存变量，不查行情，与快照是否成功无关。"""
+    payload = {"heartbeat": _ts_text(_now(context))}
+    last_bar = _ts_text(getattr(context, "last_bar_at", None))
+    if last_bar:
+        payload["last_bar_at"] = last_bar
+    _meta_write(context, payload)
+
+
+def _prev_close_snapshot(context):
+    """meta.prev_close_snapshot 结构：
+
+    close_date / close_closes —— 收盘定格快照，供下一交易日作昨收；
+    prev_date / prev_closes / prev_sources —— 当日盘前解析结果，供重启后复用（保留复权来源）。
+    """
+    data = context.store.get_meta("prev_close_snapshot")
+    return data if isinstance(data, dict) else {}
+
+
+def _snapshot_close_for(context, symbol, today):
+    """收盘快照兜底：只接受上一交易日（间隔 <= 4 天）的收盘价，跨长假按缺失处理。"""
+    snapshot = getattr(context, "close_snapshot", None) or {}
+    close_date = str(snapshot.get("date") or "")
+    closes = snapshot.get("closes") or {}
+    if not close_date or close_date >= today:
+        return None
+    try:
+        gap = (
+            datetime.strptime(today, "%Y-%m-%d")
+            - datetime.strptime(close_date, "%Y-%m-%d")
+        ).days
+    except ValueError:
+        return None
+    if gap < 1 or gap > PREV_CLOSE_SNAPSHOT_MAX_GAP_DAYS:
+        return None
+    return _positive_float(closes.get(symbol))
+
+
+def _load_prev_close_cache(context):
+    """init 时从 meta 恢复昨收快照与当日已解析的昨收。"""
+    snapshot = _prev_close_snapshot(context)
+    today = _today(context)
+    context.close_snapshot = {
+        "date": str(snapshot.get("close_date") or ""),
+        "closes": snapshot.get("close_closes") or {},
+    }
+    context.prev_close_map = {}
+    if str(snapshot.get("prev_date") or "") != today:
+        return
+    closes = snapshot.get("prev_closes") or {}
+    sources = snapshot.get("prev_sources") or {}
+    for symbol, close in closes.items():
+        symbol = str(symbol).upper()
+        price = _positive_float(close)
+        context.prev_close_map[symbol] = {
+            "date": today,
+            "close": price,
+            "source": (sources.get(symbol) or ("api_adjusted" if price else "missing"))
+            if price
+            else "missing",
+        }
+
+
+def _resolve_prev_close(context, symbol):
+    """取当日复权昨收：盘前解析结果优先，其次上一交易日收盘快照，都没有标 missing。"""
+    today = _today(context)
+    entry = (getattr(context, "prev_close_map", None) or {}).get(symbol)
+    if entry and entry.get("date") == today:
+        price = _positive_float(entry.get("close"))
+        return price, (entry.get("source") or "api_adjusted") if price else "missing"
+    price = _snapshot_close_for(context, symbol, today)
+    if price is not None:
+        return price, "close_snapshot"
+    return None, "missing"
+
+
+def _history_prev_close(symbol, today):
+    """history_n + 前复权取昨收；只取今天之前的最后一根日线，失败返回 None。"""
+    try:
+        rows = history_n(
+            symbol=symbol,
+            frequency="1d",
+            count=2,
+            fields="close,eob",
+            adjust=ADJUST_PREV,
+            df=False,
+        )
+    except Exception:
+        return None
+    price = None
+    for raw in _iter_bars(rows):
+        record = _to_record(raw, ("close", "eob"))
+        eob = _ts_text(record.get("eob")) or ""
+        if eob[:10] >= today:
+            continue  # 盘前不应有当日 bar；有也跳过，避免把今天当成昨收
+        value = _positive_float(record.get("close"))
+        if value:
+            price = value
+    return price
+
+
+def _fetch_prev_closes(context, symbols, today):
+    """批量取复权昨收：current().pre_close 优先，失败逐只退 history_n + ADJUST_PREV。
+
+    两路都取不到时写 null 并标 missing，绝不用成本价顶替。
+    """
+    resolved = {}
+    pending = []
+    for start in range(0, len(symbols), SUBSCRIBE_CHUNK):
+        batch = symbols[start : start + SUBSCRIBE_CHUNK]
+        try:
+            ticks = current(symbols=",".join(batch), fields="symbol,pre_close")
+        except Exception:
+            ticks = None
+        for raw in _iter_bars(ticks):
+            record = _to_record(raw, ("symbol", "pre_close"))
+            symbol = str(record.get("symbol") or "").upper()
+            price = _positive_float(record.get("pre_close"))
+            if symbol and price:
+                resolved[symbol] = {
+                    "date": today,
+                    "close": price,
+                    "source": "api_adjusted",
+                }
+        for symbol in batch:
+            if symbol not in resolved:
+                pending.append(symbol)
+
+    for symbol in pending:
+        price = _history_prev_close(symbol, today)
+        if price:
+            resolved[symbol] = {
+                "date": today,
+                "close": price,
+                "source": "api_adjusted",
+            }
+            continue
+        fallback = _snapshot_close_for(context, symbol, today)
+        if fallback is not None:
+            resolved[symbol] = {
+                "date": today,
+                "close": fallback,
+                "source": "close_snapshot",
+            }
+        else:
+            resolved[symbol] = {"date": today, "close": None, "source": "missing"}
+    return resolved
+
+
+def _write_prev_close_snapshot(context, updates):
+    """把盘前解析结果合并进 meta.prev_close_snapshot（保留收盘快照段）。"""
+    if not UI_EXPORT or not updates:
+        return
+    snapshot = _prev_close_snapshot(context)
+    snapshot.update(updates)
+    _meta_write(context, {"prev_close_snapshot": snapshot})
+
+
+def _prepare_prev_close(context):
+    """盘前 09:15 批量准备复权昨收：当日持仓 + 上一轮快照里的持仓都会覆盖。"""
+    if not UI_EXPORT:
+        return
+    today = _today(context)
+    symbols = set(str(s).upper() for s in (context.holdings or {}))
+    try:
+        for row in context.store.read_positions() or []:
+            symbol = str(row.get("symbol") or "").upper()
+            if symbol:
+                symbols.add(symbol)
+    except Exception:
+        pass
+    symbols = sorted(symbols)
+    if not symbols:
+        return
+
+    resolved = _fetch_prev_closes(context, symbols, today)
+    context.prev_close_map = resolved
+    _write_prev_close_snapshot(
+        context,
+        {
+            "prev_date": today,
+            "prev_closes": {s: v.get("close") for s, v in resolved.items()},
+            "prev_sources": {s: v.get("source") for s, v in resolved.items()},
+        },
+    )
+    missing = [s for s, v in resolved.items() if v.get("source") == "missing"]
+    if missing:
+        _event(
+            context,
+            "复权昨收缺失 %d 只（今日盈亏显示—，不按成本价替代）: %s"
+            % (len(missing), ",".join(missing[:10])),
+            level="WARN",
+            key="prev-close-miss",
+            every=0,
+        )
+    else:
+        _event(
+            context,
+            "复权昨收已准备 %d 只" % len(resolved),
+            key="prev-close",
+            every=0,
+        )
+
+
+def _capture_close_snapshot(context):
+    """收盘定格时把各持仓最新价落成下一交易日的昨收快照（只用内存最新价，不查行情）。"""
+    closes = {}
+    for symbol, holding in (context.holdings or {}).items():
+        price = _positive_float((holding or {}).get("last_price"))
+        if price:
+            closes[str(symbol).upper()] = round(price, 3)
+    if not closes:
+        return {}
+    today = _today(context)
+    context.close_snapshot = {"date": today, "closes": closes}
+    return {"close_date": today, "close_closes": closes}
+
+
+def _restore_equity_close(context):
+    """重启后从 meta.equity_close 恢复“今日已定格”状态，避免重复写入或覆盖。"""
+    if not UI_EXPORT:
+        return
+    info = context.store.get_meta("equity_close")
+    if isinstance(info, dict) and str(info.get("date") or "") == _today(context):
+        context.equity_closed_date = _today(context)
 
 
 # ==================== 参数与标的池 ====================
@@ -1081,8 +1362,18 @@ def _record_equity(context, cash=None, force=False):
 
     节流 EQUITY_RECORD_SECONDS；force=True 时立即写（盘前、收盘定格）。
     盈利曲线靠这张表，拿不到资金就不写，避免写入 0 把曲线打歪。
+    当日已在 15:05 定格后，非 force 写入直接跳过，不覆盖定格值。
     """
     now_ts = _now(context).timestamp()
+    today = _now(context).strftime("%Y-%m-%d")
+    if not force and UI_EXPORT and getattr(context, "equity_closed_date", "") == today:
+        _event(
+            context,
+            "今日权益已定格，跳过非 force 覆盖写入",
+            key="equity-close-skip",
+            every=300,
+        )
+        return False
     if not force and now_ts - getattr(context, "last_equity", 0.0) < EQUITY_RECORD_SECONDS:
         return False
     if cash is None:
@@ -1097,7 +1388,7 @@ def _record_equity(context, cash=None, force=False):
         return False
     try:
         context.store.upsert_equity(
-            _now(context).strftime("%Y-%m-%d"),
+            today,
             nav,
             cash.get("available"),
             cash.get("market_value"),
@@ -1111,17 +1402,43 @@ def _record_equity(context, cash=None, force=False):
 
 def record_equity_close(context):
     """收盘后定格当日权益（15:05 定时任务）。"""
-    if _record_equity(context, force=True):
+    cash = _cash(context)
+    if not _record_equity(context, cash=cash, force=True):
         _event(
             context,
-            "已记录 %s 收盘权益 %s"
-            % (
-                _now(context).strftime("%Y-%m-%d"),
-                "%.2f" % _equity_value(_cash(context) or {}),
-            ),
-            key="equity-close",
+            "收盘定格跳过：未取到有效资金（nav<=0 或资金查询失败）",
+            level="WARN",
+            key="equity-close-miss",
             every=0,
         )
+        return
+
+    today = _now(context).strftime("%Y-%m-%d")
+    if UI_EXPORT:
+        context.equity_closed_date = today
+    nav = _equity_value(cash or {})
+    payload = {
+        "equity_close": {
+            "date": today,
+            "nav": nav,
+            "available": (cash or {}).get("available"),
+            "market_value": (cash or {}).get("market_value"),
+            "at": _ts_text(_now(context)),
+        }
+    }
+    if UI_EXPORT:
+        snapshot_updates = _capture_close_snapshot(context)
+        if snapshot_updates:
+            snapshot = _prev_close_snapshot(context)
+            snapshot.update(snapshot_updates)
+            payload["prev_close_snapshot"] = snapshot
+    _meta_write(context, payload)
+    _event(
+        context,
+        "已记录 %s 收盘权益 %.2f" % (today, nav),
+        key="equity-close",
+        every=0,
+    )
 
 
 def _snapshot(context, force=False):
@@ -1153,6 +1470,9 @@ def _snapshot(context, force=False):
                 tp_price = calc_tp
             if sl_price is None:
                 sl_price = calc_sl
+        prev_close, prev_close_source = (
+            _resolve_prev_close(context, symbol) if UI_EXPORT else (None, None)
+        )
         rows.append(
             {
                 "symbol": symbol,
@@ -1167,6 +1487,8 @@ def _snapshot(context, force=False):
                 "fpnl_pct": fpnl_pct,
                 "tp_price": round(tp_price, 3) if tp_price else 0.0,
                 "sl_price": round(sl_price, 3) if sl_price else 0.0,
+                "prev_close": prev_close,
+                "prev_close_source": prev_close_source,
             }
         )
 
@@ -1181,15 +1503,30 @@ def _snapshot(context, force=False):
                 level="WARN",
                 key="pos-empty",
             )
+        if _positive_float(cash.get("nav")) is not None:
+            nav_source = "counter"
+        elif (
+            _positive_float(cash.get("available")) is not None
+            or _positive_float(cash.get("market_value")) is not None
+        ):
+            nav_source = "fallback"
+        else:
+            nav_source = "none"
         context.store.save_account(
             nav=cash.get("nav"),
             available=cash.get("available"),
             market_value=cash.get("market_value"),
+            nav_source=nav_source if UI_EXPORT else None,
         )
         _record_equity(context, cash=cash)
-        context.store.set_meta(
-            "last_snapshot", _now(context).strftime("%Y-%m-%d %H:%M:%S")
-        )
+        snap_ts = _now(context).strftime("%Y-%m-%d %H:%M:%S")
+        wrote = False
+        if UI_EXPORT and _POSITION_QUERY_OK and cash:
+            wrote = _meta_write(
+                context, {"last_snapshot": snap_ts, "snapshot_ok_at": snap_ts}
+            )
+        if not wrote:
+            context.store.set_meta("last_snapshot", snap_ts)
         trail_high = {}
         for sym, holding in context.holdings.items():
             peak = float(holding.get("max_price") or 0)
@@ -1252,6 +1589,7 @@ def ui_refresh(*args):
     if context is None:
         return
     try:
+        _heartbeat(context)  # 心跳独立于快照成败，每轮先写
         _load_params(
             context
         )  # 内部按 PARAM_RELOAD_SECONDS 节流；新加池不必等下一根 bar
@@ -1733,8 +2071,15 @@ def init(context):
     context.last_param_reload = 0.0
     context.last_snapshot = 0.0
     context.last_equity = 0.0
+    # UI 状态上报（最小补丁）用到的内存状态
+    context.last_bar_at = None
+    context.prev_close_map = {}
+    context.close_snapshot = {}
+    context.equity_closed_date = ""
 
     _reset_daily_state(context)
+    _load_prev_close_cache(context)
+    _restore_equity_close(context)
     if BAR_COUNT < TREND_MA + 1:
         _event(
             context,
@@ -1750,6 +2095,19 @@ def init(context):
     _snapshot(context, force=True)
     _maybe_handle_tdx_request(context)
     _maybe_handle_pool_add(context)
+    _meta_write(
+        context,
+        {
+            "heartbeat": _ts_text(_now(context)),
+            "strategy_status": {
+                "strategy_id": STRATEGY_ID,
+                "account_masked": _mask(ACCOUNT_ID),
+                "mode": MODE,
+                "started_at": _ts_text(_now(context)),
+                "version": UI_EXPORT_VERSION,
+            },
+        },
+    )
 
     global _LIVE_CONTEXT
     _LIVE_CONTEXT = context
@@ -1794,6 +2152,7 @@ def pre_open_prepare(context):
     _load_universe(context, force=True)
     _refresh_universe_after_subscribe(context)
     _rebuild_holdings_from_positions(context)
+    _prepare_prev_close(context)  # 盘前批量取复权昨收，供持仓今日盈亏
     _record_equity(context, force=True)  # 盘前先落一条当日起始权益
     _event(
         context, "盘前准备完成：池 %s" % context.pool_symbols, key="preopen", every=0
@@ -1815,6 +2174,7 @@ def on_bar(context, bars):
                 key="bar-bad-type",
             )
             continue
+        context.last_bar_at = bar.get("eob")  # 仅内存赋值，由定时器落 meta
         if not isinstance(raw, dict):
             _event(
                 context,
