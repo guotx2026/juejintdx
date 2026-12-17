@@ -266,12 +266,30 @@
   .chart-tip{
     position:absolute;z-index:5;pointer-events:none;opacity:0;transform:translateY(3px);
     transition:opacity .12s;background:#0a1018;border:1px solid var(--line-strong);
-    border-radius:9px;padding:9px 11px;font-size:11px;box-shadow:0 12px 30px rgba(0,0,0,.5);min-width:150px
+    border-radius:9px;padding:9px 11px;font-size:11px;box-shadow:0 12px 30px rgba(0,0,0,.5);min-width:185px;max-width:240px
   }
   .chart-tip.show{opacity:1;transform:none}
   .chart-tip .t-date{color:var(--dim);margin-bottom:4px}
   .chart-tip .t-nav{font-size:15px;font-weight:700;font-family:var(--mono)}
   .chart-tip .t-chg{font-size:11px;margin-top:3px}
+  .chart-tip .t-flow{font-size:10.5px;margin-top:5px;line-height:1.5}
+  .chart-tip .t-raw{font-size:10px;color:var(--dim);margin-top:2px}
+  .flow-in{color:#3b9eff}
+  .flow-out{color:var(--warn)}
+  .flow-note{
+    display:flex;align-items:flex-start;gap:9px;margin:0 16px 8px;padding:10px 12px;
+    border:1px solid rgba(59,158,255,.2);background:rgba(59,158,255,.055);
+    border-radius:9px;font-size:11px;line-height:1.65;color:var(--muted);flex-wrap:wrap
+  }
+  .flow-pill{
+    flex:0 0 auto;font-size:10px;font-weight:700;letter-spacing:.4px;color:#9ecbff;
+    border:1px solid rgba(59,158,255,.3);background:rgba(59,158,255,.1);
+    padding:2px 7px;border-radius:5px;margin-top:1px
+  }
+  .flow-note b{color:#cfe4ff;font-weight:600}
+  .flow-note > span:last-child{flex:1 1 auto;min-width:0}
+  .flow-note .flow-base{color:var(--dim)}
+  .legend-flow{font-size:10px;font-weight:700;line-height:1}
   .chart-legend{display:flex;align-items:center;gap:16px;font-size:11px;color:var(--dim);padding:0 12px 10px;flex-wrap:wrap}
   .legend-item{display:flex;align-items:center;gap:6px}
   .legend-line{width:16px;height:2px;border-radius:2px;background:var(--amber)}
@@ -431,7 +449,7 @@
     <div class="acct primary">
       <div class="acct-label">总权益 NAV</div>
       <div class="acct-value num" id="acctNav">—</div>
-      <div class="acct-sub">柜台权益优先，缺失时按可用 + 市值</div>
+      <div class="acct-sub">柜台口径 · 含出入金；资金曲线已剔除</div>
     </div>
     <div class="acct">
       <div class="acct-label">可用资金</div>
@@ -566,40 +584,40 @@
       <div class="section-head">
         <div>
           <div class="section-title"><span class="bar"></span>资金曲线</div>
-          <div class="section-sub">每个交易日收盘后记录一条账户总权益 · 同日覆盖 · 缺口不插值</div>
+          <div class="section-sub">净入金口径：调整后权益 = 当日总权益 − 自基准日累计净入金 · 出入金不进入曲线</div>
         </div>
         <div class="section-head-right">
           <div>数据截止 <span class="num" id="eqDataDate">—</span></div>
-          <div style="margin-top:3px">来源：equity 表</div>
+          <div style="margin-top:3px">来源：equity + cash_flows</div>
         </div>
       </div>
 
       <div class="kpi-grid">
         <div class="kpi amber">
-          <div class="kpi-label"><span>最新权益</span><span class="kpi-tag">收盘口径</span></div>
+          <div class="kpi-label"><span>最新权益（剔除出入金）</span><span class="kpi-tag">净入金口径</span></div>
           <div class="kpi-value num" id="eqLatest">—</div>
           <div class="kpi-sub" id="eqLatestSub">—</div>
         </div>
         <div class="kpi red">
           <div class="kpi-label"><span>区间收益</span><span class="kpi-tag" id="eqRangeTag">近 90 日</span></div>
           <div class="kpi-value num" id="eqReturn">—</div>
-          <div class="kpi-sub" id="eqReturnSub">末值 / 首值 − 1</div>
+          <div class="kpi-sub" id="eqReturnSub">调整后末值 / 首值 − 1</div>
         </div>
         <div class="kpi green">
-          <div class="kpi-label"><span>最大回撤</span><span class="kpi-tag">区间峰谷</span></div>
+          <div class="kpi-label"><span>最大回撤</span><span class="kpi-tag">区间峰谷（调整后）</span></div>
           <div class="kpi-value num" id="eqDrawdown">—</div>
           <div class="kpi-sub" id="eqDrawdownSub">—</div>
         </div>
         <div class="kpi blue">
           <div class="kpi-label"><span>记录交易日</span><span class="kpi-tag">区间内</span></div>
           <div class="kpi-value num" id="eqDays">—</div>
-          <div class="kpi-sub" id="eqDaysSub">至少 2 个交易日才能画曲线</div>
+          <div class="kpi-sub" id="eqDaysSub">净入金口径 · 至少 2 个交易日才能画曲线</div>
         </div>
       </div>
 
       <div class="panel" style="margin-bottom:14px">
         <div class="panel-head">
-          <div class="panel-title">账户总权益 <small>每日收盘定格 · 鼠标悬浮查看某日</small></div>
+          <div class="panel-title">调整后权益曲线 <small>净入金口径 · 每日收盘定格 · 鼠标悬浮查看某日</small></div>
           <div class="toolbar">
             <div class="range-group" id="rangeGroup">
               <button class="range-btn" data-range="30">30 日</button>
@@ -610,18 +628,25 @@
             <button class="ghost-btn" id="emptyDemoBtn">空数据演示</button>
           </div>
         </div>
+        <div class="flow-note">
+          <span class="flow-pill">净入金口径</span>
+          <span>曲线已剔除入金 / 出金：<b>调整后权益 = 当日总权益 − 累计净入金</b>。图中 ▲ 入金 / ▼ 出金为标记点，不产生曲线跳变。<span class="flow-base" id="flowSummary">—</span></span>
+        </div>
         <div class="chart-wrap">
-          <svg id="equityChart" viewBox="0 0 1100 360" preserveAspectRatio="none" role="img" aria-label="账户权益曲线"></svg>
+          <svg id="equityChart" viewBox="0 0 1100 360" preserveAspectRatio="none" role="img" aria-label="调整后权益曲线（剔除出入金）"></svg>
           <div class="chart-tip" id="chartTip">
             <div class="t-date" id="tipDate">—</div>
             <div class="t-nav num" id="tipNav">—</div>
             <div class="t-chg" id="tipChg">—</div>
+            <div class="t-flow" id="tipFlow">—</div>
+            <div class="t-raw" id="tipRaw">—</div>
           </div>
         </div>
         <div class="chart-legend">
-          <span class="legend-item"><span class="legend-line"></span>账户总权益</span>
-          <span class="legend-item"><span class="legend-area"></span>区间填充</span>
-          <span class="legend-item">单位：元 · 未剔除出入金</span>
+          <span class="legend-item"><span class="legend-line"></span>调整后权益（剔除出入金）</span>
+          <span class="legend-item"><span class="flow-in legend-flow">▲</span>入金</span>
+          <span class="legend-item"><span class="flow-out legend-flow">▼</span>出金</span>
+          <span class="legend-item">单位：元 · 净入金口径</span>
           <span class="legend-item" style="margin-left:auto" id="chartHint">演示数据</span>
         </div>
       </div>
@@ -629,15 +654,15 @@
       <div class="panel">
         <div class="panel-head">
           <div class="panel-title">最近记录 <small>倒序 · 与曲线同源</small></div>
-          <div class="dim" style="font-size:11px">日变动 = 当日权益 − 上一条记录</div>
+          <div class="dim" style="font-size:11px">日变动 = 调整后权益 − 上一条记录</div>
         </div>
         <table class="mini-table">
-          <thead><tr><th>日期</th><th>账户权益</th><th>日变动</th><th>日收益</th><th>可用资金</th><th>持仓市值</th><th>写入时间</th></tr></thead>
+          <thead><tr><th>日期</th><th>调整后权益</th><th>日变动</th><th>日收益</th><th>当日净入金</th><th>柜台总权益</th><th>写入时间</th></tr></thead>
           <tbody id="eqTableBody"></tbody>
         </table>
         <div class="panel-foot">
           <span id="eqFootLeft">—</span>
-          <span>权益口径：优先柜台 nav，缺失时用可用资金 + 持仓市值</span>
+          <span>权益口径：调整后权益 = 柜台总权益 − 累计净入金；出入金来自 cash_flows</span>
         </div>
       </div>
     </section>
@@ -852,6 +877,12 @@ function fmtAxis(v) {
   return Math.round(v).toLocaleString("zh-CN");
 }
 
+function fmtFlowShort(v) {
+  const abs = Math.abs(v);
+  if (abs >= 1e4) return (abs / 1e4).toFixed(1) + "万";
+  return abs.toFixed(0);
+}
+
 function positionMetrics(p) {
   const mv = p.price * p.volume;
   const costValue = p.cost * p.volume;
@@ -880,7 +911,13 @@ function accountSnapshot() {
   return { nav: nav, mv: mv, cost: cost, fpnl: fpnl, count: state.positions.length, poolCount: poolCount, outCount: outCount };
 }
 
-/* 每日权益：生成 420 个交易日，最后一个点与账户条一致 */
+/* 出入金演示：amount 恒为正，direction 区分入金/出金 */
+const CASH_FLOWS = [
+  { trade_date: "2026-06-18", direction: "DEPOSIT",  amount: 50000, note: "追加保证金", source: "手工登记" },
+  { trade_date: "2026-10-15", direction: "WITHDRAW", amount: 30000, note: "部分利润转出", source: "手工登记" }
+];
+
+/* 每日权益：原始 nav 含出入金；调整后权益 = nav − 累计净入金 */
 function buildEquityRows() {
   const dates = [];
   const cursor = new Date(2026, 11, 17);
@@ -890,23 +927,37 @@ function buildEquityRows() {
     cursor.setDate(cursor.getDate() - 1);
   }
   const rnd = mulberry32(20261217);
-  let nav = 930000;
+  let base = 930000;
   const raw = dates.map(function (_, i) {
-    nav *= 1 + 0.00105 + (rnd() - 0.5) * 0.0072;
-    if (i > 236 && i < 252) nav *= 0.9974; // 一段可识别的回撤
-    return nav;
+    base *= 1 + 0.00105 + (rnd() - 0.5) * 0.0072;
+    if (i > 236 && i < 252) base *= 0.9974; // 一段可识别的回撤
+    return base;
   });
-  const scale = 1200000 / raw[raw.length - 1];
+  const BASE_END = 1180000;
+  const scale = BASE_END / raw[raw.length - 1];
+  const flowMap = {};
+  CASH_FLOWS.forEach(function (f) {
+    const signed = f.direction === "DEPOSIT" ? f.amount : -f.amount;
+    flowMap[f.trade_date] = (flowMap[f.trade_date] || 0) + signed;
+  });
+
+  let cum = 0;
   const rows = dates.map(function (date, i) {
-    let v = raw[i] * scale;
-    if (i === dates.length - 1) v = 1200000;
-    if (i === dates.length - 2) v = 1193420;
-    const available = i === dates.length - 1 ? 670873 : round2(v * 0.558);
+    let adjusted = raw[i] * scale;
+    if (i === dates.length - 1) adjusted = BASE_END;
+    if (i === dates.length - 2) adjusted = 1173420;
+    const netFlow = flowMap[date] || 0;
+    cum += netFlow;
+    const nav = round2(adjusted + cum);
+    const available = i === dates.length - 1 ? 670873 : round2(nav * 0.558);
     return {
       date: date,
-      nav: round2(v),
+      nav: nav,
+      adjusted_nav: round2(adjusted),
+      net_flow: netFlow,
+      cum_net_flow: cum,
       available: available,
-      market_value: round2(v - available),
+      market_value: round2(nav - available),
       updated_at: date + " 15:05:03"
     };
   });
@@ -921,6 +972,13 @@ const EQUITY_ROWS = buildEquityRows();
 function equityRowIndex(date) {
   for (let i = 0; i < EQUITY_ROWS.length; i++) if (EQUITY_ROWS[i].date === date) return i;
   return -1;
+}
+
+function previousTradingDate(dateStr) {
+  const parts = dateStr.split("-").map(Number);
+  const d = new Date(parts[0], parts[1] - 1, parts[2]);
+  do { d.setDate(d.getDate() - 1); } while (d.getDay() === 0 || d.getDay() === 6);
+  return fmtDate(d);
 }
 
 /* ============================================================
@@ -1213,6 +1271,7 @@ function renderEquity() {
     $("#eqFootLeft").textContent = "暂无权益记录";
     $("#eqRangeTag").textContent = "空数据演示";
     $("#chartHint").textContent = "空数据状态";
+    $("#flowSummary").textContent = "暂无出入金记录";
     $("#emptyDemoBtn").textContent = "恢复数据";
     $("#emptyDemoBtn").classList.add("okbtn");
     renderChart([]);
@@ -1223,34 +1282,36 @@ function renderEquity() {
   const last = rows[rows.length - 1];
   const latestIdx = equityRowIndex(last.date);
   const prev = latestIdx > 0 ? EQUITY_ROWS[latestIdx - 1] : null;
-  const latestChg = prev ? last.nav - prev.nav : null;
-  const latestPct = prev && prev.nav ? latestChg / prev.nav : null;
+  const latestChg = prev ? last.adjusted_nav - prev.adjusted_nav : null;
+  const latestPct = prev && prev.adjusted_nav ? latestChg / prev.adjusted_nav : null;
 
-  let peak = first.nav, peakDate = first.date, maxDd = 0, ddPeakDate = first.date, ddTroughDate = first.date;
+  let peak = first.adjusted_nav, peakDate = first.date, maxDd = 0, ddPeakDate = first.date, ddTroughDate = first.date;
   rows.forEach(function (r) {
-    if (r.nav > peak) { peak = r.nav; peakDate = r.date; }
-    const dd = r.nav / peak - 1;
+    if (r.adjusted_nav > peak) { peak = r.adjusted_nav; peakDate = r.date; }
+    const dd = r.adjusted_nav / peak - 1;
     if (dd < maxDd) { maxDd = dd; ddPeakDate = peakDate; ddTroughDate = r.date; }
   });
 
-  const rangeReturn = rows.length > 1 ? last.nav / first.nav - 1 : null;
+  const rangeReturn = rows.length > 1 ? last.adjusted_nav / first.adjusted_nav - 1 : null;
 
-  $("#eqLatest").textContent = fmtMoney(last.nav);
-  $("#eqLatestSub").textContent = prev
-    ? "较上一交易日 " + fmtSignedMoney(latestChg) + "（" + fmtPct(latestPct) + "）"
-    : "首条权益记录";
-  $("#eqLatestSub").className = "kpi-sub " + (latestChg ? signClass(latestChg) : "");
+  $("#eqLatest").textContent = fmtMoney(last.adjusted_nav);
+  $("#eqLatestSub").innerHTML = (prev
+    ? '<span class="' + signClass(latestChg) + '">较上一交易日 ' + fmtSignedMoney(latestChg) + "（" + fmtPct(latestPct) + "）</span>"
+    : "首条权益记录") +
+    " · 柜台 " + fmtMoney(last.nav) + " · 累计净入金 " + fmtSignedMoney(last.cum_net_flow);
+  $("#eqLatestSub").className = "kpi-sub";
   $("#eqReturn").textContent = rangeReturn === null ? "—" : fmtPct(rangeReturn);
   $("#eqReturn").className = "kpi-value num " + (rangeReturn === null ? "" : signClass(rangeReturn));
-  $("#eqReturnSub").textContent = first.date + " → " + last.date;
+  $("#eqReturnSub").textContent = first.date + " → " + last.date + " · 调整后";
   $("#eqDrawdown").textContent = maxDd === 0 ? "0.00%" : fmtPct(maxDd);
   $("#eqDrawdown").className = "kpi-value num " + (maxDd < 0 ? "down" : "");
-  $("#eqDrawdownSub").textContent = maxDd === 0 ? "区间内未出现回撤" : ddPeakDate + " → " + ddTroughDate;
+  $("#eqDrawdownSub").textContent = maxDd === 0 ? "区间内未出现回撤（调整后）" : ddPeakDate + " → " + ddTroughDate + " · 调整后";
   $("#eqDays").textContent = rows.length + " 天";
-  $("#eqDaysSub").textContent = "区间 " + first.date + " ~ " + last.date;
+  $("#eqDaysSub").textContent = "净入金口径 · 区间 " + first.date + " ~ " + last.date;
   $("#eqDataDate").textContent = last.date;
   $("#eqRangeTag").textContent = state.equityRange === "all" ? "全部区间" : "近 " + state.equityRange + " 日";
-  $("#chartHint").textContent = "演示数据 · " + rows.length + " 个交易日";
+  $("#chartHint").textContent = "净入金口径 · " + rows.length + " 个交易日";
+  $("#flowSummary").textContent = "基准日 " + previousTradingDate(EQUITY_ROWS[0].date) + " · 累计净入金 " + fmtSignedMoney(last.cum_net_flow) + " · " + CASH_FLOWS.length + " 笔出入金 · 已核对";
   $("#emptyDemoBtn").textContent = "空数据演示";
   $("#emptyDemoBtn").classList.remove("okbtn");
 
@@ -1279,7 +1340,7 @@ function renderChart(rows) {
   const plotW = W - L - R;
   const plotH = H - T - B;
   const n = rows.length;
-  const vals = rows.map(function (r) { return r.nav; });
+  const vals = rows.map(function (r) { return r.adjusted_nav; });
   let min = Math.min.apply(null, vals);
   let max = Math.max.apply(null, vals);
   const rawSpan = max - min;
@@ -1289,7 +1350,7 @@ function renderChart(rows) {
   const xFor = function (i) { return n === 1 ? L + plotW / 2 : L + i / (n - 1) * plotW; };
   const yFor = function (v) { return T + (max - v) / (max - min) * plotH; };
 
-  const linePath = rows.map(function (r, i) { return (i === 0 ? "M" : "L") + xFor(i).toFixed(2) + " " + yFor(r.nav).toFixed(2); }).join(" ");
+  const linePath = rows.map(function (r, i) { return (i === 0 ? "M" : "L") + xFor(i).toFixed(2) + " " + yFor(r.adjusted_nav).toFixed(2); }).join(" ");
   const areaPath = linePath + " L" + xFor(n - 1).toFixed(2) + " " + (T + plotH) + " L" + xFor(0).toFixed(2) + " " + (T + plotH) + " Z";
 
   let grid = "";
@@ -1311,7 +1372,21 @@ function renderChart(rows) {
     xLabels += '<text x="' + xFor(idx) + '" y="' + (H - 14) + '" text-anchor="' + (i === 0 ? "start" : (i === labelCount - 1 ? "end" : "middle")) + '" fill="#5b6b80" font-size="10" font-family="SFMono-Regular, Consolas, monospace">' + label + "</text>";
   }
 
-  const lastY = yFor(rows[n - 1].nav);
+  let flowMarks = "";
+  rows.forEach(function (r, i) {
+    if (!r.net_flow) return;
+    const px = xFor(i);
+    const py = yFor(r.adjusted_nav);
+    const isIn = r.net_flow > 0;
+    const color = isIn ? "#3b9eff" : "#f0b90b";
+    const label = (isIn ? "▲ 入金 " : "▼ 出金 ") + fmtFlowShort(r.net_flow);
+    const anchor = px > W - R - 70 ? "end" : (px < L + 70 ? "start" : "middle");
+    flowMarks += '<line x1="' + px + '" y1="' + T + '" x2="' + px + '" y2="' + (T + plotH) + '" stroke="' + color + '" stroke-width="1" stroke-dasharray="2 5" opacity="0.45"></line>' +
+      '<circle cx="' + px + '" cy="' + py + '" r="3.2" fill="' + color + '" stroke="#0b1018" stroke-width="1.2"></circle>' +
+      '<text x="' + px + '" y="' + (T - 7) + '" text-anchor="' + anchor + '" fill="' + color + '" font-size="9.5" font-family="Microsoft YaHei UI, sans-serif">' + label + "</text>";
+  });
+
+  const lastY = yFor(rows[n - 1].adjusted_nav);
   const lastX = xFor(n - 1);
 
   if (n === 1) {
@@ -1333,9 +1408,10 @@ function renderChart(rows) {
     '<line x1="' + L + '" y1="' + lastY + '" x2="' + (W - R) + '" y2="' + lastY + '" stroke="rgba(240,185,11,.18)" stroke-width="1" stroke-dasharray="3 5"></line>' +
     '<path d="' + areaPath + '" fill="url(#eqGrad)"></path>' +
     '<path d="' + linePath + '" fill="none" stroke="#f0b90b" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"></path>' +
+    flowMarks +
     '<circle cx="' + lastX + '" cy="' + lastY + '" r="7" fill="rgba(240,185,11,.16)"></circle>' +
     '<circle cx="' + lastX + '" cy="' + lastY + '" r="3.2" fill="#f0b90b" stroke="#131c28" stroke-width="1.5"></circle>' +
-    '<text x="' + (lastX - 6) + '" y="' + (lastY - 12) + '" text-anchor="end" fill="#ffd76a" font-size="10.5" font-family="SFMono-Regular, Consolas, monospace">' + fmtMoney(rows[n - 1].nav) + "</text>" +
+    '<text x="' + (lastX - 6) + '" y="' + (lastY - 12) + '" text-anchor="end" fill="#ffd76a" font-size="10.5" font-family="SFMono-Regular, Consolas, monospace">' + fmtMoney(rows[n - 1].adjusted_nav) + "</text>" +
     xLabels +
     '<g id="hoverG" style="display:none">' +
     '<line id="hoverLine" x1="0" y1="' + T + '" x2="0" y2="' + (T + plotH) + '" stroke="#6f8bac" stroke-width="1" stroke-dasharray="3 4"></line>' +
@@ -1365,28 +1441,34 @@ function renderChart(rows) {
     const idx = clamp(Math.round((x - L) / plotW * (n - 1)), 0, n - 1);
     const row = rows[idx];
     const px = xFor(idx);
-    const py = yFor(row.nav);
+    const py = yFor(row.adjusted_nav);
     hoverG.style.display = "block";
     hoverLine.setAttribute("x1", px); hoverLine.setAttribute("x2", px);
     hoverDot.setAttribute("cx", px); hoverDot.setAttribute("cy", py);
 
     const globalIdx = equityRowIndex(row.date);
     const prevRow = globalIdx > 0 ? EQUITY_ROWS[globalIdx - 1] : null;
-    const chg = prevRow ? row.nav - prevRow.nav : null;
-    const chgPct = prevRow && prevRow.nav ? chg / prevRow.nav : null;
+    const chg = prevRow ? row.adjusted_nav - prevRow.adjusted_nav : null;
+    const chgPct = prevRow && prevRow.adjusted_nav ? chg / prevRow.adjusted_nav : null;
+    const flow = row.net_flow || 0;
 
     $("#tipDate").textContent = row.date + " · 收盘";
-    $("#tipNav").textContent = fmtMoney(row.nav);
+    $("#tipNav").textContent = fmtMoney(row.adjusted_nav);
     $("#tipChg").innerHTML = prevRow
       ? '<span class="' + signClass(chg) + '">' + fmtSignedMoney(chg) + "（" + fmtPct(chgPct) + "）</span>"
       : '<span class="dim">首条记录</span>';
+    $("#tipFlow").className = "t-flow " + (flow > 0 ? "flow-in" : (flow < 0 ? "flow-out" : "dim"));
+    $("#tipFlow").innerHTML = flow
+      ? "当日" + (flow > 0 ? "入金" : "出金") + " <b>" + fmtMoney(Math.abs(flow)) + "</b> · 累计 " + fmtSignedMoney(row.cum_net_flow)
+      : "当日无出入金 · 累计 " + fmtSignedMoney(row.cum_net_flow);
+    $("#tipRaw").textContent = "柜台总权益 " + fmtMoney(row.nav);
     tip.classList.add("show");
 
     const wrapRect = wrap.getBoundingClientRect();
     let left = evt.clientX - wrapRect.left + 14;
-    let top = evt.clientY - wrapRect.top - 46;
-    left = clamp(left, 8, wrapRect.width - 178);
-    top = clamp(top, 8, wrapRect.height - 92);
+    let top = evt.clientY - wrapRect.top - 56;
+    left = clamp(left, 8, Math.max(8, wrapRect.width - 215));
+    top = clamp(top, 8, Math.max(8, wrapRect.height - 112));
     tip.style.left = left + "px";
     tip.style.top = top + "px";
   });
@@ -1398,19 +1480,24 @@ function renderEquityTable() {
   $("#eqTableBody").innerHTML = rows.map(function (r) {
     const idx = equityRowIndex(r.date);
     const prev = idx > 0 ? EQUITY_ROWS[idx - 1] : null;
-    const chg = prev ? r.nav - prev.nav : null;
-    const pct = prev && prev.nav ? chg / prev.nav : null;
+    const chg = prev ? r.adjusted_nav - prev.adjusted_nav : null;
+    const pct = prev && prev.adjusted_nav ? chg / prev.adjusted_nav : null;
+    const flow = r.net_flow || 0;
+    const flowCell = flow > 0
+      ? '<span class="flow-in">▲ ' + fmtSignedMoney(flow) + "</span>"
+      : (flow < 0 ? '<span class="flow-out">▼ ' + fmtSignedMoney(flow) + "</span>" : '<span class="dim">—</span>');
     return "<tr>" +
       '<td class="num">' + r.date + "</td>" +
-      '<td class="num">' + fmtMoney(r.nav) + "</td>" +
+      '<td class="num">' + fmtMoney(r.adjusted_nav) + "</td>" +
       '<td class="num ' + (chg === null ? "dim" : signClass(chg)) + '">' + (chg === null ? "—" : fmtSignedMoney(chg)) + "</td>" +
       '<td class="num ' + (pct === null ? "dim" : signClass(pct)) + '">' + (pct === null ? "—" : fmtPct(pct)) + "</td>" +
-      '<td class="num muted">' + fmtMoney(r.available) + "</td>" +
-      '<td class="num muted">' + fmtMoney(r.market_value) + "</td>" +
+      '<td class="num">' + flowCell + "</td>" +
+      '<td class="num muted">' + fmtMoney(r.nav) + "</td>" +
       '<td class="num dim">' + r.updated_at + "</td>" +
       "</tr>";
   }).join("");
-  $("#eqFootLeft").textContent = "共 " + EQUITY_ROWS.length + " 条记录 · 最新 " + EQUITY_ROWS[EQUITY_ROWS.length - 1].date;
+  const last = EQUITY_ROWS[EQUITY_ROWS.length - 1];
+  $("#eqFootLeft").textContent = "共 " + EQUITY_ROWS.length + " 条记录 · 累计净入金 " + fmtSignedMoney(last.cum_net_flow) + " · 最新调整后权益 " + fmtMoney(last.adjusted_nav);
 }
 
 /* ============================================================
