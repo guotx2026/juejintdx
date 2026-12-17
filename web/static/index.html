@@ -812,7 +812,7 @@
    不猜测字段、不补造数值。
 
    URL 参数：
-     ?api=http://127.0.0.1:8765   覆盖只读服务地址
+     ?api=http://127.0.0.1:8770   覆盖只读服务地址
      ?mock=1                      使用页面内置 mock（后端未启动时独立验收）
    ============================================================ */
 
@@ -823,7 +823,7 @@ const URL_PARAMS = new URLSearchParams(window.location.search);
 const MOCK = URL_PARAMS.get("mock") === "1";
 const SSE_DISABLED = URL_PARAMS.get("sse") === "0";
 const API_BASE = (URL_PARAMS.get("api") ||
-  (window.location.port === "8765" ? window.location.origin : "http://127.0.0.1:8765")
+  (window.location.port === "8770" ? window.location.origin : "http://127.0.0.1:8770")
 ).replace(/\/+$/, "");
 
 const SSE_TIMEOUT_MS = 15000;
