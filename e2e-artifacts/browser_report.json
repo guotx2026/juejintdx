@@ -1,5 +1,5 @@
 {
-  "url": "http://127.0.0.1:8765/",
+  "url": "http://127.0.0.1:8770/?api=http%3A%2F%2F127.0.0.1%3A8770",
   "tab": {
     "positions": {
       "title": "大师兄量化 · v0.1 交易监控台",
@@ -22,7 +22,7 @@
       "chartPathLen": 0,
       "eqVisible": false,
       "statusTitle": "策略运行中多标的池均线策略",
-      "statusHeartbeatAt": "23:07:44",
+      "statusHeartbeatAt": "23:12:44",
       "metaStrategy": "S-E2E-001",
       "metaMode": "实盘 · live",
       "poolRows": 4,
@@ -51,7 +51,7 @@
       "chartPathLen": 2,
       "eqVisible": true,
       "statusTitle": "策略运行中多标的池均线策略",
-      "statusHeartbeatAt": "23:07:44",
+      "statusHeartbeatAt": "23:12:54",
       "metaStrategy": "S-E2E-001",
       "metaMode": "实盘 · live",
       "poolRows": 4,
@@ -80,7 +80,7 @@
       "chartPathLen": 2,
       "eqVisible": false,
       "statusTitle": "策略运行中多标的池均线策略",
-      "statusHeartbeatAt": "23:07:44",
+      "statusHeartbeatAt": "23:12:54",
       "metaStrategy": "S-E2E-001",
       "metaMode": "实盘 · live",
       "poolRows": 4,
@@ -110,7 +110,7 @@
     "chartPathLen": 2,
     "eqVisible": false,
     "statusTitle": "策略运行中多标的池均线策略",
-    "statusHeartbeatAt": "23:07:44",
+    "statusHeartbeatAt": "23:12:54",
     "metaStrategy": "S-E2E-001",
     "metaMode": "实盘 · live",
     "poolRows": 4,
