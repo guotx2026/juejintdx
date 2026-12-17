@@ -502,7 +502,7 @@
       <div class="section-head">
         <div>
           <div class="section-title"><span class="bar"></span>实时持仓与盈亏</div>
-          <div class="section-sub">数据源：positions / account · 3 秒静默刷新 · 点击任意行查看风控详情</div>
+          <div class="section-sub">数据源：positions / account · 3 秒静默刷新 · 今日盈亏＝昨仓＋今仓分段 · 点击任意行查看风控详情</div>
         </div>
         <div class="section-head-right">
           <div>数据截止 <span class="num" id="posDataTime">—</span></div>
@@ -569,7 +569,7 @@
                 <th data-sort="price">现价 <span class="arrow">↕</span></th>
                 <th class="sorted" data-sort="fpnl">浮盈 <span class="arrow">↕</span></th>
                 <th data-sort="fpnlPct">浮盈% <span class="arrow">↕</span></th>
-                <th data-sort="todayPnl" title="持仓口径：现价 − 昨收；今日新仓按成本">今日盈亏 <span class="arrow">↕</span></th>
+                <th data-sort="todayPnl" title="昨仓 (现价−复权昨收)×昨仓量 + 今仓 (现价−今日成本)×今仓量；混合仓今仓取当日 BUY 均价，缺昨收显示—">今日盈亏 <span class="arrow">↕</span></th>
                 <th>止盈 / 止损</th>
                 <th>风控状态</th>
                 <th data-sort="updated">更新时间 <span class="arrow">↕</span></th>
@@ -586,7 +586,7 @@
         </div>
         <div class="panel-foot">
           <span id="posFootLeft">—</span>
-          <span>红涨绿跌 · 金额单位：元 · 今日盈亏已剔除当日出入金</span>
+          <span>红涨绿跌 · 金额单位：元 · 持仓今日盈亏＝昨仓(现价−复权昨收)＋今仓(现价−今日成本) · 缺昨收显示“—” · 账户口径已剔除当日出入金</span>
         </div>
       </div>
     </section>
@@ -806,14 +806,14 @@ const POOLS = [
 ];
 
 const INITIAL_POSITIONS = [
-  { pool: "池A", symbol: "600519", name: "贵州茅台", volume: 100,  sellable: 100, today: 0,   cost: 1680.00, price: 1712.50, prevClose: 1692.27, tp: 1814.40, sl: 1612.80 },
-  { pool: "池A", symbol: "000858", name: "五粮液",   volume: 500,  sellable: 500, today: 0,   cost: 142.30,  price: 139.85,  prevClose: 141.20,  tp: 153.68,  sl: 136.61 },
-  { pool: "池A", symbol: "601318", name: "中国平安", volume: 1200, sellable: 1200,today: 0,   cost: 48.20,   price: 49.36,   prevClose: 48.00,   tp: 52.06,   sl: 46.27 },
-  { pool: "池B", symbol: "300750", name: "宁德时代", volume: 200,  sellable: 200, today: 0,   cost: 182.40,  price: 176.40,  prevClose: 177.50,  tp: 200.64,  sl: 173.28 },
-  { pool: "池B", symbol: "002594", name: "比亚迪",   volume: 300,  sellable: 0,   today: 300, cost: 245.60,  price: 251.80,  prevClose: 245.60,  tp: 270.16,  sl: 233.32 },
-  { pool: "池C", symbol: "600036", name: "招商银行", volume: 1500, sellable: 1500,today: 0,   cost: 34.10,   price: 34.88,   prevClose: 33.80,   tp: 36.83,   sl: 32.74 },
-  { pool: "池C", symbol: "000333", name: "美的集团", volume: 800,  sellable: 800, today: 0,   cost: 52.75,   price: 51.90,   prevClose: 52.20,   tp: 56.97,   sl: 50.64 },
-  { pool: "池外", symbol: "688981", name: "中芯国际", volume: 400,  sellable: 400, today: 0,   cost: 58.30,   price: 60.15,   prevClose: 58.70,   tp: 62.96,   sl: 55.68 }
+  { pool: "池A", symbol: "600519", name: "贵州茅台", volume: 100,  sellable: 100, today: 0,   cost: 1680.00, price: 1712.50, prevClose: 1692.27, todayCost: null,   tp: 1814.40, sl: 1612.80 },
+  { pool: "池A", symbol: "000858", name: "五粮液",   volume: 500,  sellable: 500, today: 0,   cost: 142.30,  price: 139.85,  prevClose: 141.20,  todayCost: null,   tp: 153.68,  sl: 136.61 },
+  { pool: "池A", symbol: "601318", name: "中国平安", volume: 1200, sellable: 800, today: 400, cost: 48.20,   price: 49.36,   prevClose: 48.00,   todayCost: 48.90,  tp: 52.06,   sl: 46.27 },
+  { pool: "池B", symbol: "300750", name: "宁德时代", volume: 200,  sellable: 200, today: 0,   cost: 182.40,  price: 176.40,  prevClose: 177.50,  todayCost: null,   tp: 200.64,  sl: 173.28 },
+  { pool: "池B", symbol: "002594", name: "比亚迪",   volume: 300,  sellable: 0,   today: 300, cost: 245.60,  price: 251.80,  prevClose: 245.60,  todayCost: null,   tp: 270.16,  sl: 233.32 },
+  { pool: "池C", symbol: "600036", name: "招商银行", volume: 1500, sellable: 1200,today: 300, cost: 34.10,   price: 34.88,   prevClose: 33.80,   todayCost: null,   tp: 36.83,   sl: 32.74 },
+  { pool: "池C", symbol: "000333", name: "美的集团", volume: 800,  sellable: 800, today: 0,   cost: 52.75,   price: 51.90,   prevClose: 52.20,   todayCost: null,   tp: 56.97,   sl: 50.64 },
+  { pool: "池外", symbol: "688981", name: "中芯国际", volume: 400,  sellable: 400, today: 0,   cost: 58.30,   price: 60.15,   prevClose: null,    todayCost: null,   tp: 62.96,   sl: 55.68 }
 ];
 
 const INITIAL_EVENTS = [
@@ -904,10 +904,51 @@ function positionMetrics(p) {
 }
 
 function todayMetrics(p) {
-  const baseline = p.prevClose && p.prevClose > 0 ? p.prevClose : p.cost;
-  const baseValue = baseline * p.volume;
-  const pnl = (p.price - baseline) * p.volume;
-  return { pnl: pnl, pct: baseValue > 0 ? pnl / baseValue : 0, base: baseValue };
+  const totalQty = Math.max(0, p.volume || 0);
+  const todayQty = clamp(p.today || 0, 0, totalQty);
+  const prevQty = totalQty - todayQty;
+  const hasPrevClose = p.prevClose !== null && p.prevClose !== undefined && p.prevClose > 0;
+  const missingPrevClose = prevQty > 0 && !hasPrevClose;
+
+  let todayCost = null;
+  let basis = "actual";
+  if (todayQty > 0) {
+    if (prevQty === 0) {
+      todayCost = p.cost;                                  // 纯今仓：今日成本取持仓成本
+    } else if (p.todayCost !== null && p.todayCost !== undefined && p.todayCost > 0) {
+      todayCost = p.todayCost;                             // 混合仓：今日成本取当日 BUY 成交均价
+    } else {
+      todayCost = p.cost;                                  // 混合仓拿不到成交均价：回退持仓成本
+      basis = "estimated";
+    }
+  }
+
+  const todayPnl = todayQty > 0 ? (p.price - todayCost) * todayQty : 0;
+  const prevPnl = missingPrevClose ? null : (prevQty > 0 ? (p.price - p.prevClose) * prevQty : 0);
+  const base = (prevQty > 0 && !missingPrevClose ? p.prevClose * prevQty : 0) + (todayQty > 0 ? todayCost * todayQty : 0);
+
+  if (missingPrevClose) {
+    return {
+      pnl: null, pct: null, base: base, prevQty: prevQty, todayQty: todayQty,
+      prevPnl: null, todayPnl: todayPnl, todayCost: todayCost, basis: basis, missingPrevClose: true
+    };
+  }
+  const pnl = prevPnl + todayPnl;
+  return {
+    pnl: pnl, pct: base > 0 ? pnl / base : null, base: base, prevQty: prevQty, todayQty: todayQty,
+    prevPnl: prevPnl, todayPnl: todayPnl, todayCost: todayCost, basis: basis, missingPrevClose: false
+  };
+}
+
+function positionTodaySummary(list) {
+  const rows = list || state.positions;
+  let sum = 0, missing = 0;
+  rows.forEach(function (p) {
+    const t = todayMetrics(p);
+    if (t.pnl === null) missing++;
+    else sum += t.pnl;
+  });
+  return { sum: sum, missing: missing };
 }
 
 function riskInfo(p) {
@@ -1012,7 +1053,7 @@ function renderAccount() {
   const snap = accountSnapshot();
   const pnlPct = snap.cost > 0 ? snap.fpnl / snap.cost : 0;
   const totalMax = POOLS.reduce(function (sum, p) { return sum + p.max; }, 0);
-  const posToday = state.positions.reduce(function (sum, p) { return sum + todayMetrics(p).pnl; }, 0);
+  const posToday = positionTodaySummary();
   const eqLast = EQUITY_ROWS[EQUITY_ROWS.length - 1];
   const eqPrev = EQUITY_ROWS.length > 1 ? EQUITY_ROWS[EQUITY_ROWS.length - 2] : null;
   let accountToday = null;
@@ -1045,9 +1086,10 @@ function renderAccount() {
   $("#kpiFpnlSub").textContent = fmtPct(pnlPct) + " · 成本 " + fmtMoney(snap.cost, false);
   $("#kpiTodayPnl").textContent = accountToday === null ? "—" : fmtSignedMoney(accountToday);
   $("#kpiTodayPnl").className = "kpi-value num " + (accountToday === null ? "muted" : signClass(accountToday));
-  let posTodayText = "持仓合计 " + fmtSignedMoney(posToday);
-  if (accountToday !== null && Math.abs(posToday - accountToday) > 0.005) {
-    posTodayText += " · 差额 " + fmtSignedMoney(posToday - accountToday) + "（已实现/费用）";
+  let posTodayText = "持仓合计 " + fmtSignedMoney(posToday.sum);
+  if (posToday.missing) posTodayText += " · 缺昨收 " + posToday.missing + " 只";
+  if (accountToday !== null && Math.abs(posToday.sum - accountToday) > 0.005) {
+    posTodayText += " · 差额 " + fmtSignedMoney(posToday.sum - accountToday) + "（已实现/费用）";
   } else if (accountToday !== null) {
     posTodayText += " · 已对平";
   }
@@ -1118,6 +1160,8 @@ function filteredPositions() {
     else if (state.sortKey === "todayPnl") { av = todayMetrics(a).pnl; bv = todayMetrics(b).pnl; }
     else if (state.sortKey === "updated") { av = state.dataTimeText; bv = state.dataTimeText; }
     else { av = 0; bv = 0; }
+    if (av === null || av === undefined) return bv === null || bv === undefined ? a.symbol.localeCompare(b.symbol) : 1;
+    if (bv === null || bv === undefined) return -1;
     if (typeof av === "string" && typeof bv === "string") {
       return av.localeCompare(bv, "zh-CN") * dir || a.symbol.localeCompare(b.symbol);
     }
@@ -1160,12 +1204,14 @@ function renderPositions() {
   table.classList.remove("hidden");
   empty.classList.add("hidden");
 
-  let sumVol = 0, sumSell = 0, sumTodayQty = 0, sumCost = 0, sumFpnl = 0, sumTodayPnl = 0;
+  let sumVol = 0, sumSell = 0, sumTodayQty = 0, sumCost = 0, sumFpnl = 0, sumTodayPnl = 0, sumMissing = 0, sumEstimated = 0;
   body.innerHTML = list.map(function (p) {
     const m = positionMetrics(p);
     const today = todayMetrics(p);
     const risk = riskInfo(p);
-    sumVol += p.volume; sumSell += p.sellable; sumTodayQty += p.today; sumCost += m.costValue; sumFpnl += m.fpnl; sumTodayPnl += today.pnl;
+    sumVol += p.volume; sumSell += p.sellable; sumTodayQty += p.today; sumCost += m.costValue; sumFpnl += m.fpnl;
+    if (today.pnl === null) sumMissing++;
+    else { sumTodayPnl += today.pnl; if (today.basis === "estimated" && today.todayQty > 0) sumEstimated++; }
     const rowClass = (risk.level === "warn" || risk.level === "danger")
       ? "risk" + (risk.level === "danger" ? " danger" : "") : "";
     const poolBadge = p.pool === "池外"
@@ -1173,6 +1219,14 @@ function renderPositions() {
       : '<span class="badge pool">' + p.pool + "</span>";
     const sellableCell = '<div class="two-line"><b class="num">' + p.sellable + '</b><small>今仓 ' + p.today + (p.today > 0 ? " · T+1" : "") + "</small></div>";
     const tpSlCell = '<div class="two-line"><b class="num muted">' + (p.tp > 0 ? p.tp.toFixed(2) : "未启用") + '</b><small>止损 ' + (p.sl > 0 ? p.sl.toFixed(2) : "未启用") + "</small></div>";
+    let todayCell;
+    if (today.pnl === null) {
+      todayCell = '<div class="two-line" title="缺少 prev_close（复权昨收），不按成本价替代"><b class="num dim">—</b><small>缺昨收</small></div>';
+    } else if (today.basis === "estimated") {
+      todayCell = '<div class="two-line ' + signClass(today.pnl) + '" title="混合仓今仓成本取不到当日 BUY 均价，按持仓成本估算（pnl_basis=estimated）"><b class="num">' + fmtSignedMoney(today.pnl) + "</b><small>" + fmtPct(today.pct) + " · 估算</small></div>";
+    } else {
+      todayCell = '<div class="two-line ' + signClass(today.pnl) + '"><b class="num">' + fmtSignedMoney(today.pnl) + "</b><small>" + fmtPct(today.pct) + "</small></div>";
+    }
     return '<tr class="' + rowClass + '" data-symbol="' + p.symbol + '">' +
       '<td class="l">' + poolBadge + "</td>" +
       '<td class="l"><div class="code-cell">' + p.symbol + '</div><div class="name-cell">' + p.name + "</div></td>" +
@@ -1182,7 +1236,7 @@ function renderPositions() {
       '<td class="num">' + p.price.toFixed(2) + "</td>" +
       '<td class="num ' + signClass(m.fpnl) + '">' + fmtSignedMoney(m.fpnl) + "</td>" +
       '<td class="num ' + signClass(m.fpnl) + '">' + fmtPct(m.pct) + "</td>" +
-      '<td><div class="two-line ' + signClass(today.pnl) + '"><b class="num">' + fmtSignedMoney(today.pnl) + "</b><small>" + fmtPct(today.pct) + "</small></div></td>" +
+      "<td>" + todayCell + "</td>" +
       "<td>" + tpSlCell + "</td>" +
       "<td>" + riskBadge(p) + "</td>" +
       '<td class="num dim">' + state.dataTimeText + "</td>" +
@@ -1190,6 +1244,9 @@ function renderPositions() {
   }).join("");
 
   const sumPct = sumCost > 0 ? sumFpnl / sumCost : 0;
+  const sumTodayNote = sumMissing
+    ? "缺昨收 " + sumMissing + " 只 · 未计入"
+    : (sumEstimated ? "含今仓成本估算 " + sumEstimated + " 只" : "已计入 " + list.length + " 只");
   foot.innerHTML = '<tr class="total-row">' +
     '<td class="l">合计</td>' +
     '<td class="l">' + list.length + " 只</td>" +
@@ -1199,12 +1256,15 @@ function renderPositions() {
     "<td></td>" +
     '<td class="num ' + signClass(sumFpnl) + '">' + fmtSignedMoney(sumFpnl) + "</td>" +
     '<td class="num ' + signClass(sumFpnl) + '">' + fmtPct(sumPct) + "</td>" +
-    '<td class="num ' + signClass(sumTodayPnl) + '">' + fmtSignedMoney(sumTodayPnl) + "</td>" +
+    '<td><div class="two-line ' + signClass(sumTodayPnl) + '"><b class="num">' + fmtSignedMoney(sumTodayPnl) + '</b><small>' + sumTodayNote + "</small></div></td>" +
     '<td colspan="3"></td>' +
     "</tr>";
 
   const outCount = counts["池外"] || 0;
-  $("#posFootLeft").textContent = "共 " + state.positions.length + " 只 · 池内 " + (state.positions.length - outCount) + " · 池外 " + outCount + " · 合计市值 " + fmtMoney(accountSnapshot().mv) + " · 今日盈亏 " + fmtSignedMoney(sumTodayPnl);
+  let footToday = "今日盈亏 " + fmtSignedMoney(sumTodayPnl);
+  if (sumMissing) footToday += "（缺昨收 " + sumMissing + " 只未计入）";
+  if (sumEstimated) footToday += "（今仓成本估算 " + sumEstimated + " 只）";
+  $("#posFootLeft").textContent = "共 " + state.positions.length + " 只 · 池内 " + (state.positions.length - outCount) + " · 池外 " + outCount + " · 合计市值 " + fmtMoney(accountSnapshot().mv) + " · " + footToday;
   updateSortHeaders();
   updateDrawer();
 }
@@ -1242,6 +1302,7 @@ function updateDrawer() {
   if (!p) { closeDrawer(); return; }
   const m = positionMetrics(p);
   const risk = riskInfo(p);
+  const today = todayMetrics(p);
 
   $("#drawerTitle").textContent = p.symbol + "  " + p.name;
   const poolBadge = p.pool === "池外" ? '<span class="badge out">池外持仓</span>' : '<span class="badge pool">' + p.pool + "</span>";
@@ -1255,12 +1316,23 @@ function updateDrawer() {
     : (risk.level === "danger" ? '<span class="badge bad">' + risk.text + "</span>"
       : (risk.level === "none" ? '<span class="badge">未启用</span>' : '<span class="badge ok">正常</span>'));
 
+  const todayValue = today.pnl === null
+    ? '<span class="dim">—（缺昨收）</span>'
+    : '<span class="' + signClass(today.pnl) + '">' + fmtSignedMoney(today.pnl) + "</span>";
+  const todayBasisText = today.basis === "estimated"
+    ? "持仓成本估算（pnl_basis=estimated）"
+    : (today.prevQty === 0 ? "持仓成本（纯今仓）" : "当日 BUY 均价（actual）");
   $("#drawerKv").innerHTML =
     '<div class="kv"><div class="k">持仓数量</div><div class="v num">' + p.volume + " 股</div></div>" +
     '<div class="kv"><div class="k">可卖 / 今仓</div><div class="v num">' + p.sellable + " / " + p.today + "</div></div>" +
+    '<div class="kv"><div class="k">昨仓 / 今仓</div><div class="v num">' + today.prevQty + " / " + today.todayQty + "</div></div>" +
     '<div class="kv"><div class="k">持仓成本</div><div class="v num">' + p.cost.toFixed(2) + "</div></div>" +
+    '<div class="kv"><div class="k">复权昨收</div><div class="v num">' + (p.prevClose > 0 ? p.prevClose.toFixed(2) : "—") + "</div></div>" +
+    '<div class="kv"><div class="k">今仓成本</div><div class="v num">' + (today.todayQty > 0 ? today.todayCost.toFixed(2) : "—") + "</div></div>" +
     '<div class="kv"><div class="k">最新现价</div><div class="v num">' + p.price.toFixed(2) + "</div></div>" +
     '<div class="kv"><div class="k">持仓市值</div><div class="v num">' + fmtMoney(m.mv) + "</div></div>" +
+    '<div class="kv"><div class="k">今日盈亏（持仓口径）</div><div class="v num">' + todayValue + "</div></div>" +
+    '<div class="kv"><div class="k">今仓成本口径</div><div class="v">' + (today.todayQty > 0 ? todayBasisText : "—") + "</div></div>" +
     '<div class="kv"><div class="k">池归属</div><div class="v">' + p.pool + "</div></div>" +
     '<div class="kv"><div class="k">止盈 / 止损</div><div class="v num">' + (p.tp > 0 ? p.tp.toFixed(2) : "未启用") + " / " + (p.sl > 0 ? p.sl.toFixed(2) : "未启用") + "</div></div>" +
     '<div class="kv"><div class="k">风控状态</div><div class="v">' + riskBadgeHtml + "</div></div>";
@@ -1288,7 +1360,21 @@ function updateDrawer() {
   } else {
     note = "池内持仓：按该池当前参数算出的止盈 / 止损价管理。v0.1 只做展示，不提供下单、平仓、改参数入口。";
   }
-  $("#drawerNote").textContent = note;
+  let basisNote;
+  if (today.missingPrevClose) {
+    basisNote = "该行缺少 prev_close（复权昨收），今日盈亏显示“—”，不按成本价替代，也不计入合计。";
+  } else if (today.todayQty > 0) {
+    if (today.basis === "estimated") {
+      basisNote = "混合仓今仓成本取不到当日 BUY 成交均价，已回退持仓成本并标记 pnl_basis=estimated，金额为估算值。";
+    } else if (today.prevQty > 0) {
+      basisNote = "今日盈亏按昨仓 + 今仓分段计算：昨仓用复权昨收，今仓用当日 BUY 成交均价。";
+    } else {
+      basisNote = "纯今仓，今日成本取持仓成本，不涉及昨收。";
+    }
+  } else {
+    basisNote = "全部为昨仓，今日盈亏按复权昨收计算；除权日必须使用复权价。";
+  }
+  $("#drawerNote").textContent = note + " " + basisNote;
   $("#drawerUpdated").textContent = "更新于 " + state.dataTimeText;
 }
 
