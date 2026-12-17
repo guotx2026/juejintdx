@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""只读 Web 服务：FastAPI REST + SSE（单 worker，默认 127.0.0.1:8765）。
+"""只读 Web 服务：FastAPI REST + SSE（单 worker，默认 127.0.0.1:8770）。
 
 设计要点与 docs/product/v0.1/requirements.md §3.3 对齐：
 

@@ -6,7 +6,7 @@
 
     python scripts/run_web.py
 
-* 默认监听 ``127.0.0.1:8765``，只绑本机回环；
+* 默认监听 ``127.0.0.1:8770``，只绑本机回环；
 * 端口用环境变量 ``WEB_PORT`` 覆盖；
 * 状态库路径沿用 ``TRADER_STATE_DB`` / ``readside.db.default_db_path()``；
 * 端口被占用时直接以非 0 退出，**不会**自动换端口；
@@ -25,7 +25,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 HOST = "127.0.0.1"
-DEFAULT_PORT = 8765
+DEFAULT_PORT = 8770
 
 
 def resolve_port() -> int:
