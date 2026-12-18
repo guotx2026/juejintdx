@@ -110,7 +110,17 @@ def now_text():
 
 
 def db_path(base_dir=None):
-    base = base_dir or os.path.dirname(os.path.abspath(__file__))
+    """状态库路径：优先环境变量 TRADER_STATE_DB，其次 base_dir，最后当前目录。
+
+    * 设了 TRADER_STATE_DB（写入侧与只读侧共用同一个变量）时一律以它为准，
+      部署到 D:\\juejintdx 后策略、控制台、脚本读写同一个库；
+    * 没设时用调用方给的目录（main.py / console.py 传自己的所在目录，向后兼容）；
+    * 两者都没有时落在当前工作目录，保证从部署目录启动即读写该目录。
+    """
+    env_path = (os.environ.get("TRADER_STATE_DB") or "").strip()
+    if env_path:
+        return os.path.abspath(os.path.expanduser(env_path))
+    base = base_dir or os.getcwd()
     return os.path.join(base, DB_FILENAME)
 
 

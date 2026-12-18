@@ -55,7 +55,7 @@ from signals import (
     cross_strength,
     to_closes,
 )
-from state_store import Store
+from state_store import Store, db_path
 from tdx_blocks import read_blk_file, resolve_blk_path
 
 # ==================== 配置区 ====================
@@ -2049,7 +2049,8 @@ def _try_buy(context, candidate):
 
 
 def init(context):
-    context.store = Store(os.path.join(BASE_DIR, "trader_state.db"))
+    # 状态库：TRADER_STATE_DB 优先；未设置时落在 main.py 所在目录（部署目录）
+    context.store = Store(db_path(BASE_DIR))
     context.pool_cfgs = {}
     context.pool_symbols = {}
     context.symbol_pool = {}

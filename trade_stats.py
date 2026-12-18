@@ -622,7 +622,10 @@ def render_html(summary, deals, db_path):
 
 def main():
     parser = argparse.ArgumentParser(description="出场分类统计")
-    parser.add_argument("--db", default=os.path.join(BASE_DIR, "trader_state.db"))
+    parser.add_argument(
+        "--db",
+        default=os.environ.get("TRADER_STATE_DB") or os.path.join(BASE_DIR, "trader_state.db"),
+    )
     parser.add_argument("--out", default="")
     parser.add_argument("--csv", default="")
     args = parser.parse_args()

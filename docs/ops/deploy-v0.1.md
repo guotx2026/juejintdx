@@ -4,16 +4,20 @@
 >
 > 目标：照着本文从第一步执行到最后一步，不需要再找人确认。每一步都写了**目的、命令、预期输出、失败怎么办**。
 >
-> **重要前提：真实状态库是策略目录下的 `trader_state.db`。**
-> `main.py` 用 `BASE_DIR = main.py 所在目录` 拼出数据库路径，所以策略目录、`main.py`、`trader_state.db` 三者必须在一起。仓库根目录下的 `trader_state.db` 可能只是开发/旧副本，不要拿它当真实库。下文统一用 `$DB` 表示真实库。
+> **v0.1 部署模型：唯一运行目录是 `D:\juejintdx`。**
+> 代码、状态库、venv、启动脚本全部在 `D:\juejintdx`；C 盘旧目录
+> `C:\Users\guotx\Documents\DuMate\掘金量化\multi_pool_trader` **只读**：只从其中复制 `trader_state.db`（及 `-wal`/`-shm`）出来，**不迁移、不删除、不改名**，也不再把 `main.py` 复制回去。
+> 策略、控制台、脚本统一读取环境变量 `TRADER_STATE_DB`；未设置时 `main.py` / `console.py` 落在自身所在目录，其它调用缺省落在当前工作目录。下文统一用 `$DB` 表示 `D:\juejintdx\trader_state.db`。
 
 ---
 
 ## 目录
 
 - [0. 部署前准备与执行窗口](#0-部署前准备与执行窗口)
+  - [0.0 一键部署（推荐）](#00-一键部署推荐)
+  - [0.4 C 盘旧目录只读约束与迁移确认](#04-c-盘旧目录只读约束与迁移确认)
 - [1. 停止策略并备份数据库](#1-停止策略并备份数据库)
-- [2. 拉取并替换 main.py / state_store.py](#2-拉取并替换-mainpy--state_storepy)
+- [2. 安装 / 更新 D:\juejintdx 的代码（不写 C 盘）](#2-安装--更新-djuejintdx-的代码不写-c-盘)
 - [3. 重启策略](#3-重启策略)
 - [4. 验证新字段开始落库](#4-验证新字段开始落库)
 - [5. 执行 migration 建 cash_flows](#5-执行-migration-建-cash_flows)
@@ -29,6 +33,56 @@
 ---
 
 ## 0. 部署前准备与执行窗口
+
+### 0.0 一键部署（推荐）
+
+**目的**：用脚本完成「代码 → D 盘、数据库迁移 → D 盘、venv、start_web.bat」，全程不写 C 盘源目录。
+
+**前置**：Windows PowerShell 5.1（Win10 自带）、Python 3.9+（`py -3` 可用）、git（仅 `-FromGit` 需要）。
+
+**命令**（解压发布包 `juejintdx-v0.1-win.zip` 后，在包根目录执行）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1
+```
+
+同一入口的常用变体：
+
+```powershell
+# 从 zip 直接安装（解压到 D:\juejintdx\.install-tmp，装完自动清理）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1 -SourceZip D:\download\juejintdx-v0.1-win.zip
+
+# 从 git 拉取 / 更新 D:\juejintdx
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1 -FromGit
+
+# 已手工放好库，只装代码和 Web
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1 -SkipDbCopy
+
+# 覆盖 D 盘已有库（脚本会先备份成 trader_state.db.bak.<时间戳>）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1 -Force
+
+# 离线机器：跳过 pip，只装代码与脚本
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1 -SkipWebDeps
+
+# 可选：登录自启（计划任务 / 启动快捷方式）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1 -RegisterTask
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1 -CreateShortcut
+```
+
+参数：`-SourceZip`、`-FromGit`、`-SkipDbCopy`、`-Force`、`-Port`（默认 8770）、`-TargetDir`（默认 `D:\juejintdx`）、`-SourceDir`（默认 C 盘旧目录，只读）、`-SkipWebDeps`、`-RegisterTask`、`-CreateShortcut`。
+
+**脚本行为**：
+
+1. 校验目标目录不在 C 盘源目录内；每次写操作前都做只读校验。
+2. 复制代码：`main.py`、`state_store.py`、`signals.py`、`tdx_blocks.py`、`pb_compat.py`、`console.py`、`trade_stats.py`、`scripts/`、`readside/`、`web/`、`vendor/`、`docs/`、`deploy/`、`requirements-web.txt`。
+3. 复制 `trader_state.db` 及存在的 `-wal`/`-shm`：复制前打印源/目标并确认；默认不覆盖 D 盘已有库；复制后执行 `PRAGMA integrity_check`，不通过即停。
+4. 建 `D:\juejintdx\.venv-web` 并 `pip install -r requirements-web.txt`；离线用 `-SkipWebDeps` 跳过。
+5. 生成 `start_web.bat`（设置 `TRADER_STATE_DB`、`WEB_PORT`，调用 `scripts\run_web.py`）和 `启动策略.txt`。
+6. 复核 C 盘源码文件指纹未变，打印验收清单与下一步。
+
+**每次重跑都幂等**：目录 / venv 已存在则跳过创建；`start_web.bat` 内容一致则不重写；D 盘已有库默认保留。任一步失败立即停止并打印原因，日志在 `D:\juejintdx\logs\install-*.log`。
+
+脚本不能替代第 1 节的库备份与第 9 节的验收；首次部署后仍按 0.4 确认策略用的是新库。
 
 ### 0.1 建议执行窗口：非交易时段
 
@@ -53,19 +107,22 @@
 下面所有命令都假设这些变量已设置。**每开一个新的 PowerShell 窗口都要重新执行**。
 
 ```powershell
-# ===== 按你的机器实际情况改这三个路径 =====
-$REPO      = "D:\juejintdx"                                                              # git 仓库工作副本
-$STRAT_DIR = "C:\Users\$env:USERNAME\Documents\DuMate\掘金量化\multi_pool_trader"        # 策略真正运行的目录
+# ===== 路径约定（v0.1：只装 D 盘，C 盘只读）=====
+$TARGET    = "D:\juejintdx"                                                              # 唯一运行目录
+$REPO      = $TARGET                                                                      # 兼容旧章节：仓库工作副本
+$STRAT_DIR = $TARGET                                                                      # 兼容旧章节：策略运行目录
+$SRC_DIR   = "C:\Users\guotx\Documents\DuMate\掘金量化\multi_pool_trader"                # C 盘旧目录：只读
 $BACKUP    = "D:\backup\juejintdx-20261218"                                               # 本次部署备份目录
 
 # ===== 下面一般不用改 =====
-$DB        = Join-Path $STRAT_DIR "trader_state.db"
-$WEB_VENV  = Join-Path $REPO ".venv-web"
+$DB        = Join-Path $TARGET "trader_state.db"
+$WEB_VENV  = Join-Path $TARGET ".venv-web"
+$env:TRADER_STATE_DB = $DB
 $env:DB_PATH  = $DB
 $env:BAK_PATH = Join-Path $BACKUP "trader_state.db"
 
-Write-Host "REPO      = $REPO"
-Write-Host "STRAT_DIR = $STRAT_DIR"
+Write-Host "TARGET    = $TARGET"
+Write-Host "SRC_DIR   = $SRC_DIR  (只读)"
 Write-Host "DB        = $DB"
 Write-Host "BACKUP    = $BACKUP"
 ```
@@ -73,11 +130,14 @@ Write-Host "BACKUP    = $BACKUP"
 `cmd` 等价写法：
 
 ```bat
-set "REPO=D:\juejintdx"
-set "STRAT_DIR=%USERPROFILE%\Documents\DuMate\掘金量化\multi_pool_trader"
+set "TARGET=D:\juejintdx"
+set "REPO=%TARGET%"
+set "STRAT_DIR=%TARGET%"
+set "SRC_DIR=%USERPROFILE%\Documents\DuMate\掘金量化\multi_pool_trader"
 set "BACKUP=D:\backup\juejintdx-20261218"
-set "DB=%STRAT_DIR%\trader_state.db"
-set "WEB_VENV=%REPO%\.venv-web"
+set "DB=%TARGET%\trader_state.db"
+set "WEB_VENV=%TARGET%\.venv-web"
+set "TRADER_STATE_DB=%DB%"
 set "DB_PATH=%DB%"
 set "BAK_PATH=%BACKUP%\trader_state.db"
 ```
@@ -85,11 +145,14 @@ set "BAK_PATH=%BACKUP%\trader_state.db"
 Linux 等价写法（如果只是本地验证）：
 
 ```bash
-REPO=/opt/juejintdx
-STRAT_DIR=/opt/juejintdx          # 或策略实际目录
+TARGET=/opt/juejintdx
+REPO="$TARGET"
+STRAT_DIR="$TARGET"
+SRC_DIR="$TARGET"                 # Linux 验证时没有 C 盘，源目录按需替换
 BACKUP=/backup/juejintdx-20261218
-DB="$STRAT_DIR/trader_state.db"
-WEB_VENV="$REPO/.venv-web"
+DB="$TARGET/trader_state.db"
+WEB_VENV="$TARGET/.venv-web"
+export TRADER_STATE_DB="$DB"
 export DB_PATH="$DB"
 export BAK_PATH="$BACKUP/trader_state.db"
 ```
@@ -137,7 +200,7 @@ Get-CimInstance Win32_Process |
 - `git pull` 报本地改动冲突：先 `git status` 看清楚改了哪些文件。**不要 `git reset --hard`**，也不要覆盖 `token.local`、`account.local`、`trader_state.db`；这些文件本来就在 `.gitignore` 里。必要时先 `git stash push -u`，部署完再按需恢复。
 - `git pull` 认证失败：本机应使用现有 SSH 身份。先执行 `ssh -T git@github.com`，看到 `successfully authenticated` 再重试。远程是 HTTPS 时，可临时用 SSH 地址拉取：
   `git pull --rebase git@github.com:guotx2026/juejintdx.git master`。
-- `Test-Path $DB` 为 `False`：说明 `$STRAT_DIR` 填错了。用下面命令找真实库，然后把 `$STRAT_DIR` 改成它的父目录：
+- `Test-Path $DB` 为 `False`：首次迁移前 `D:\juejintdx\trader_state.db` 本来就不存在（由 install.ps1 从 C 盘只读复制）。已迁移后仍为 `False`，说明 `-SkipDbCopy` 用错或复制失败：回到 0.0 重跑，或按下面命令找真实库：
 
 ```powershell
 Get-ChildItem "$env:USERPROFILE\Documents" -Filter trader_state.db -Recurse -ErrorAction SilentlyContinue |
@@ -148,17 +211,59 @@ Get-ChildItem 'D:\' -Filter trader_state.db -Recurse -ErrorAction SilentlyContin
   Select-Object FullName, Length, LastWriteTime
 ```
 
-- 同时存在仓库根目录库和策略目录库：以策略目录库为准；比较 `LastWriteTime`，正在被策略写入的那个才是真实库。**不要**用仓库根目录库做 migration 或 Web 数据源。
+- 同时存在 C 盘旧库和 D 盘库：迁移后**以 `D:\juejintdx\trader_state.db` 为唯一运行库**；C 盘旧库只作为回滚点保留，不写入、不删除。首次迁移前，C 盘旧库里正在被写入的那个才是真实库。
 - 发现两个 `main.py` 进程：先全部停掉，确认只剩一个再继续。双实例会重复下单、重复写库。
 - 如果终端是内嵌 Python 运行策略，进程命令行里可能看不到 `main.py`；这时以 `meta.heartbeat` 是否停止刷新来判断策略是否真的停了，不要只依赖进程列表。
+
+### 0.4 C 盘旧目录只读约束与迁移确认
+
+**只读约束（硬性）**：
+
+- 只允许**读取** `C:\Users\guotx\Documents\DuMate\掘金量化\multi_pool_trader` 下的文件。
+- 不迁移、不删除、不重命名、不改权限；不把新 `main.py` 复制回该目录；不在该目录建 venv / 日志 / 临时文件。
+- 迁移后该目录保持原状，作为回滚点（见 10.6）。
+
+**迁移后确认策略用的是新库**（三个独立证据，缺一不可）：
+
+1. **文件时间**：策略启动 20 秒后，`D:\juejintdx\trader_state.db` 的 `LastWriteTime` 持续刷新；C 盘旧库停住不再变化。
+
+```powershell
+Get-Item D:\juejintdx\trader_state.db, (Join-Path $SRC_DIR "trader_state.db") |
+  Select-Object FullName, Length, LastWriteTime
+```
+
+2. **心跳**：D 盘库 `meta.heartbeat` 在最近 1 分钟内刷新（Web 页面状态区也会显示；有 sqlite3 CLI 时）：
+
+```powershell
+sqlite3 "D:\juejintdx\trader_state.db" "select key, value, updated_at from meta where key='heartbeat';"
+```
+
+3. **进程与 Web 路径**：`main.py` 进程只有一个且是 D 盘文件；Web 启动日志 / `readyz` 指向 D 盘库。
+
+```powershell
+Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*main.py*" } |
+  Select-Object ProcessId, CommandLine
+
+Invoke-RestMethod http://127.0.0.1:8770/api/readyz | ConvertTo-Json -Compress
+```
+
+**判读**：
+
+- D 盘库在写、C 盘库不写、心跳新鲜 → 迁移成功。
+- 两个库都在写 → 终端里还开着 C 盘旧策略，立即停掉，只保留 D 盘那一个（双实例会重复下单）。
+- D 盘库不写、C 盘库在写 → 终端打开的是旧目录的 `main.py`，关掉改开 `D:\juejintdx\main.py`。
 
 ---
 
 ## 1. 停止策略并备份数据库
 
+> 首次迁移时，真实库还在 C 盘旧目录（只读），由 `install.ps1` 复制到 `D:\juejintdx\trader_state.db`。本节及之后所有备份、migration、CLI 操作对象都是 **D 盘库**，不要对 C 盘库执行任何写操作。
+
 ### 1.1 停止策略
 
 **目的**：保证数据库备份一致、源码文件不被占用，并避免部署期间产生新的成交/权益写入。
+
+> 首次迁移：要停的是 **C 盘旧目录里正在运行的策略**（只停止运行，不改任何文件）。迁移完成后启动的是 `D:\juejintdx\main.py`。
 
 **命令（优先在终端里操作）**：
 
@@ -305,7 +410,7 @@ positions rows: 3
 
 ---
 
-## 2. 拉取并替换 main.py / state_store.py
+## 2. 安装 / 更新 D:\juejintdx 的代码（不写 C 盘）
 
 ### 2.1 确认仓库里是新版本
 
@@ -333,54 +438,49 @@ Select-String -Path .\state_store.py -Pattern '"prev_close"|"nav_source"'
 - 匹配不到：确认当前分支和远程地址；执行 `git branch -vv`、`git remote -v`。不要在旧文件上继续。
 - 网络不可用：从可信的发布包取同版本 `main.py`、`state_store.py`，记录文件 SHA256，再继续；不要手工改代码来“凑”字段。
 
-### 2.2 只复制两个文件，不要整目录覆盖
+### 2.2 更新代码：只在 `D:\juejintdx` 内操作
 
-**目的**：把补丁送进策略目录，同时保住 `token.local`、`account.local`、`trader_state.db`、`vendor/` 和日志。
+**目的**：新代码只装在 D 盘运行目录；C 盘旧目录保持原样（不覆盖、不复制、不删除）。
 
-**命令**：
-
-```powershell
-# 如果 $REPO 和 $STRAT_DIR 是同一个目录，这两行可以跳过
-Copy-Item (Join-Path $REPO "main.py")        (Join-Path $STRAT_DIR "main.py")        -Force
-Copy-Item (Join-Path $REPO "state_store.py") (Join-Path $STRAT_DIR "state_store.py") -Force
-```
-
-**预期输出**：无报错。然后校验哈希：
+**推荐命令**（等价于 `install.ps1 -FromGit`）：
 
 ```powershell
-$h1 = (Get-FileHash (Join-Path $REPO "main.py")).Hash
-$h2 = (Get-FileHash (Join-Path $STRAT_DIR "main.py")).Hash
-$h3 = (Get-FileHash (Join-Path $REPO "state_store.py")).Hash
-$h4 = (Get-FileHash (Join-Path $STRAT_DIR "state_store.py")).Hash
-
-Write-Host "main.py        : $($h1 -eq $h2)  $h2"
-Write-Host "state_store.py : $($h3 -eq $h4)  $h4"
+Set-Location D:\juejintdx
+git status --short
+git pull --rebase origin master
+git log -1 --oneline
 ```
 
-**预期输出**：两行都是 `True`。
+已有部署但不用 git 时，用发布包更新（脚本内部按下面的清单复制，不动配置和库）：
 
-**不要复制**：
-
-- `trader_state.db` / `-wal` / `-shm`
-- `token.local`、`account.local`
-- `console.py`（除非你明确要升级控制台）
-- 整个仓库目录（会覆盖配置、日志、数据库）
-
-`cmd` 等价写法：
-
-```bat
-copy /Y "%REPO%\main.py" "%STRAT_DIR%\main.py"
-copy /Y "%REPO%\state_store.py" "%STRAT_DIR%\state_store.py"
-certutil -hashfile "%STRAT_DIR%\main.py" SHA256
-certutil -hashfile "%STRAT_DIR%\state_store.py" SHA256
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File D:\juejintdx\deploy\windows\install.ps1 -SkipDbCopy
 ```
 
-Linux 等价写法：
+**校验**（D 盘文件齐全、版本正确，C 盘未被改动）：
 
-```bash
-cp -a "$REPO/main.py" "$REPO/state_store.py" "$STRAT_DIR/"
-sha256sum "$REPO/main.py" "$STRAT_DIR/main.py" "$REPO/state_store.py" "$STRAT_DIR/state_store.py"
+```powershell
+$required = @(
+  "main.py", "state_store.py", "signals.py", "tdx_blocks.py", "pb_compat.py",
+  "requirements-web.txt", "scripts\run_web.py", "readside\webapp.py",
+  "web\static\index.html", "vendor\google\protobuf\__init__.py"
+)
+foreach ($f in $required) {
+  "{0,-45} {1}" -f $f, (Test-Path (Join-Path "D:\juejintdx" $f))
+}
+
+Select-String -Path D:\juejintdx\main.py -Pattern 'UI_EXPORT_VERSION = "v0.1-ui-patch"'
+
+Get-Item (Join-Path $SRC_DIR "main.py") | Select-Object FullName, LastWriteTime
 ```
+
+**预期输出**：全部 `True`，能匹配到 `UI_EXPORT_VERSION`；C 盘 `main.py` 的修改时间仍是迁移前的时间。
+
+**不要做的事**：
+
+- 不要把 D 盘代码复制回 C 盘旧目录；不要在 C 盘目录里 `git pull`、建 venv 或写日志。
+- 不要用整目录覆盖的方式更新 `D:\juejintdx`（会覆盖 `token.local`、`account.local`、`trader_state.db`）。
+- `token.local`、`account.local` 是账户凭据：迁移后如需使用，按需只读复制到 `D:\juejintdx`，源文件保留。
 
 ### 2.3 检查依赖文件是否齐全
 
@@ -456,7 +556,7 @@ Write-Host "机器变量: $([Environment]::GetEnvironmentVariable('UI_EXPORT','M
 
 **命令（二选一，不要同时做）**：
 
-方式 A：在终端策略列表里点“启动”。
+方式 A：在掘金终端打开 `D:\juejintdx\main.py`，再点“启动”（不要打开 C 盘旧目录里的 `main.py`）。
 
 方式 B：命令行启动（适合用 `startmain.bat` 的机器）：
 
@@ -659,7 +759,7 @@ python .\scripts\migrate_cash_flows.py --db $DB
 ```json
 {
   "status": "ok",
-  "db": "C:\\Users\\...\\multi_pool_trader\\trader_state.db",
+  "db": "D:\\juejintdx\\trader_state.db",
   "created_db": false,
   "cash_flows_existed": false,
   "added_columns": [],
@@ -806,7 +906,7 @@ python .\scripts\cash_flow_cli.py import --csv .\flows-20261218.csv --db $DB --d
 {
   "status": "ok",
   "dry_run": true,
-  "db": "C:\\Users\\...\\trader_state.db",
+  "db": "D:\\juejintdx\\trader_state.db",
   "source": "csv:flows-20261218.csv",
   "rows_total": 3,
   "rows_would_add": 3,
@@ -880,9 +980,9 @@ python .\scripts\cash_flow_cli.py import --csv .\flows-20261218.csv --db $DB
 {
   "status": "ok",
   "dry_run": false,
-  "db": "C:\\Users\\...\\trader_state.db",
+  "db": "D:\\juejintdx\\trader_state.db",
   "source": "csv:flows-20261218.csv",
-  "backup": "C:\\Users\\...\\trader_state.db.bak.20261218-201800-123456",
+  "backup": "D:\\juejintdx\\trader_state.db.bak.20261218-201800-123456",
   "rows_total": 3,
   "rows_added": 3,
   "rows_skipped": 0,
@@ -1076,7 +1176,7 @@ $env:WEB_PORT = "8770"
 
 ```text
 [run_web] 只读服务启动: http://127.0.0.1:8770
-[run_web] 状态库: C:\Users\...\multi_pool_trader\trader_state.db
+[run_web] 状态库: D:\juejintdx\trader_state.db
 [run_web] 单 worker · WEB_PORT 可配 · 端口占用直接失败
 INFO:     Uvicorn running on http://127.0.0.1:8770 (Press CTRL+C to quit)
 ```
@@ -1596,6 +1696,37 @@ python -c "import os,sqlite3; c=sqlite3.connect(os.environ['DB_PATH']); print(c.
 - 如果回滚源码：`main.py` / `state_store.py` 哈希与备份一致。
 - 如果还原数据库：`integrity_check=ok`，`equity` / `positions` 行数与备份一致。
 
+### 10.6 回滚到旧目录（C 盘，最快止血）
+
+**适用**：D 盘新部署出现无法快速定位的问题，需要立刻回到迁移前的策略。
+
+**前提**：C 盘旧目录自始至终只读——旧 `main.py`、旧 `trader_state.db` 仍在原处（迁移只做了复制，没有搬移）。
+
+**步骤**：
+
+1. 停止 D 盘策略：在掘金终端停止策略，确认 `main.py` 进程为 0。
+2. 停止 D 盘 Web：`schtasks /End /TN "JuejinReadside"`，或关掉 `start_web.bat` 窗口。
+3. 确认 C 盘旧库最后修改时间停在迁移前（没有被写入过）：
+
+```powershell
+Get-Item (Join-Path $SRC_DIR "trader_state.db") |
+  Select-Object FullName, Length, LastWriteTime
+```
+
+4. 在掘金终端重新打开并启动旧策略：
+
+```text
+C:\Users\guotx\Documents\DuMate\掘金量化\multi_pool_trader\main.py
+```
+
+5. 验证回滚成功：旧库 `meta.heartbeat` 恢复刷新，D 盘库停止刷新（重复 0.4 的三个证据，方向相反即可）。
+
+**注意**：
+
+- 回滚期间保留 `D:\juejintdx` 不动，方便继续排查；不要删除。
+- 迁移后到回滚之间，D 盘库里的新成交 / 权益不会回到旧库。确认要回到 D 盘数据时，按 10.3 用 D 盘备份还原；**不要**把 D 盘库直接覆盖到 C 盘旧目录（会破坏只读约定和回滚点）。
+- 回滚只是临时状态；修复后重新按第 0 节部署到 D 盘，并再次确认 0.4。
+
 ---
 
 ## 11. 不要做的事
@@ -1772,47 +1903,35 @@ LIMIT 20;
 ## 附录 C：本次部署的最小命令顺序（速查）
 
 ```powershell
-# 0. 变量
-$REPO = "D:\juejintdx"
-$STRAT_DIR = "C:\Users\$env:USERNAME\Documents\DuMate\掘金量化\multi_pool_trader"
-$DB = Join-Path $STRAT_DIR "trader_state.db"
-$BACKUP = "D:\backup\juejintdx-20261218"
-$WEB_VENV = Join-Path $REPO ".venv-web"
-$env:DB_PATH = $DB
-$env:BAK_PATH = Join-Path $BACKUP "trader_state.db"
+# 0. 一条命令：解压后在包根目录执行（代码 + 库 + venv + 启动脚本）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1
 
-# 1. 停策略 + 备份
-New-Item -ItemType Directory -Force $BACKUP | Out-Null
-python -c "import os,sqlite3; s=sqlite3.connect(os.environ['DB_PATH']); d=sqlite3.connect(os.environ['BAK_PATH']); s.backup(d); d.close(); s.close(); print('backup ok')"
-
-# 2. 替换文件
-Set-Location $REPO
-git pull --rebase origin master
-Copy-Item .\main.py $STRAT_DIR\main.py -Force
-Copy-Item .\state_store.py $STRAT_DIR\state_store.py -Force
-
-# 3. 启动策略（在终端里操作，或 python main.py），等 10 秒后验证
-python -c "import os,sqlite3; c=sqlite3.connect(os.environ['DB_PATH']); print(c.execute('select value from meta where key=?',('heartbeat',)).fetchone()); c.close()"
-
-# 4. migration
-python .\scripts\migrate_cash_flows.py --db $DB
-
-# 5. 出入金：先 dry-run，再正式导入，最后每天 check
-python .\scripts\cash_flow_cli.py import --csv .\flows-20261218.csv --db $DB --dry-run
-python .\scripts\cash_flow_cli.py import --csv .\flows-20261218.csv --db $DB
-python .\scripts\cash_flow_cli.py check --trade-date 2026-12-18 --db $DB
-
-# 6. Web venv + 手动启动
-py -3.11 -m venv $WEB_VENV
-& "$WEB_VENV\Scripts\python.exe" -m pip install "fastapi" "uvicorn[standard]"
+# 1. 变量（后续手工验证用）
+$TARGET = "D:\juejintdx"
+$SRC_DIR = "C:\Users\guotx\Documents\DuMate\掘金量化\multi_pool_trader"   # 只读
+$DB = Join-Path $TARGET "trader_state.db"
 $env:TRADER_STATE_DB = $DB
-$env:WEB_PORT = "8770"
-& "$WEB_VENV\Scripts\python.exe" "$REPO\scripts\run_web.py"
 
-# 7. 另开窗口验证
+# 2. 校验新库与源库
+python -c "import os,sqlite3; c=sqlite3.connect(os.environ['TRADER_STATE_DB']); print(c.execute('PRAGMA integrity_check').fetchone()[0]); c.close()"
+Get-Item $DB, (Join-Path $SRC_DIR "trader_state.db") | Select-Object FullName, LastWriteTime
+
+# 3. 启动 Web（或直接双击 start_web.bat）
+& "$TARGET\.venv-web\Scripts\python.exe" "$TARGET\scripts\run_web.py"
+
+# 4. 另开窗口验证
 Invoke-RestMethod http://127.0.0.1:8770/api/healthz | ConvertTo-Json -Compress
 Invoke-RestMethod http://127.0.0.1:8770/api/readyz  | ConvertTo-Json -Compress
+
+# 5. 在掘金终端打开并启动：D:\juejintdx\main.py
+
+# 6. migration 与出入金（库统一指向 D 盘）
+python "$TARGET\scripts\migrate_cash_flows.py" --db $DB
+python "$TARGET\scripts\cash_flow_cli.py" import --csv .\flows-20261218.csv --db $DB --dry-run
+python "$TARGET\scripts\cash_flow_cli.py" check --trade-date 2026-12-18 --db $DB
 ```
+
+> 回滚到旧目录（C 盘）见 10.6；C 盘旧目录只读，任何情况下都不写入、不删除、不重命名。
 
 ---
 

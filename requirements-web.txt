@@ -1,0 +1,12 @@
+# 只读 Web 服务的第三方依赖（fastapi + uvicorn 由 run_web.py 直接使用）
+#
+# 只装进独立 venv，不要装进掘金终端策略所用的 Python：
+#   py -3 -m venv D:\juejintdx\.venv-web
+#   D:\juejintdx\.venv-web\Scripts\python.exe -m pip install -r D:\juejintdx\requirements-web.txt
+#
+# 离线机器：
+#   pip download -r requirements-web.txt -d wheels   # 在有网机器上执行
+#   pip install --no-index --find-links wheels -r requirements-web.txt
+# 或安装时直接加 -SkipWebDeps 跳过本步骤。
+fastapi>=0.100,<1.0
+uvicorn>=0.23,<1.0

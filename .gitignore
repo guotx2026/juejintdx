@@ -6,3 +6,10 @@ trader_state.db-wal
 trader_state.db-shm
 trader_state.db.bak.*
 account.local
+.venv-web/
+.venv/
+logs/
+.install-tmp/
+*.clone-tmp/
+juejintdx-*.zip
+dist/

@@ -8,7 +8,7 @@
     4) 账户概览：总资产、可用资金、持仓市值，以及策略心跳时间
 
 用法
-    python console.py                # 默认读同目录 trader_state.db
+    python console.py                # 默认读 TRADER_STATE_DB，未设置时读同目录 trader_state.db
     python console.py --db 路径       # 指定 DB 文件
 """
 
@@ -1056,7 +1056,7 @@ class ConsoleApp(object):
 def main():
     parser = argparse.ArgumentParser(description="多池策略控制台")
     parser.add_argument(
-        "--db", default=None, help="状态库路径，默认同目录 trader_state.db"
+        "--db", default=None, help="状态库路径，默认 TRADER_STATE_DB 或同目录 trader_state.db"
     )
     args = parser.parse_args()
 
