@@ -2,8 +2,9 @@
 
 > 接入对象：用户现有的「自动选股」程序。以工作台 `app.py` + `pool_engine.py` 的五级漏斗为真实口径；
 > 旧 `run_daily.py` / `ZTHC.blk` 保留为独立批次，不与漏斗混算。
-> 代码：`auto_picks.py`、`scripts/pick_stats.py`、`scripts/diagnose_auto_picks.py`
-> 测试：`tests/test_auto_picks.py`
+> 代码：`auto_picks.py`、`scripts/pick_stats.py`、`scripts/diagnose_auto_picks.py`、
+> `readside/picks_refresh.py`（Web 触发导入）
+> 测试：`tests/test_auto_picks.py`、`tests/test_picks_refresh.py`
 
 ---
 
@@ -377,3 +378,90 @@ python -m unittest discover -s tests -q
    `pool_snapshot` 表（压缩包中为空），是否允许后续从它回补。
 6. **诊断后的数据修复**：是否要调整通达信盘后下载/5 分钟线设置（本项目不自动改）。
 7. **计划任务**：是否新增 `JuejinPickImport` 定时导入；不加则手动 `import`。
+
+---
+
+## 11. 打开选股页自动导入（v0.2）
+
+### 11.1 触发方式
+
+- 前端每次切到「选股」页签时调用一次 `POST /api/picks/refresh`（异步，不阻塞首屏，
+  不触发另外三个页签的任何请求）。
+- 接口只允许**本机回环**来源调用（`127.0.0.1` / `::1`），非本机返回 403；
+  不接受任何路径参数，目录只取配置。
+- 成功后前端重新拉 `/api/picks`、`/api/funnel`、`/api/pick-stats`；失败只显示状态，
+  **保留页面原有数据**，不清空、不回退成 0。
+- 右上角轻量状态：`同步中…` / `已更新 HH:MM:SS` / `已是最新` / `同步失败（保留原数据）`；
+  `busy` 显示“同步中…（其他任务）”，`skipped` 显示“未同步”并带配置提示。
+
+### 11.2 配置
+
+| 变量 | 含义 | 缺省 |
+|---|---|---|
+| `PICKER_DIR` | 自动选股程序目录（含 `报告/历史/日志/选股输出/data.db`） | 部署文档现网路径 `C:\Users\guotx\Documents\deepseekharness\自动选股` |
+| `PICKER_TDX` | 通达信根目录（补名称/板块名） | 部署文档现网路径 `D:\TradePrograms\new_tdx` |
+| `PICKER_AUTO_IMPORT` | 自动导入开关，`0/false/off/no` 关闭 | 打开 |
+
+目录不存在或未配置时返回 `skipped` 并在 `message` 里提示该设哪个变量；
+代码里没有接受任意外部路径的入口。
+
+### 11.3 接口行为矩阵
+
+| `status` | 触发条件 | `imported` | 前端表现 |
+|---|---|---:|---|
+| `ok` | 子进程导入成功 | 解析条数 | `已更新 HH:MM:SS`，随后重拉三个接口 |
+| `cached` | 距上次成功 <60 秒且来源文件 mtime/大小未变 | 0 | `已是最新` |
+| `busy` | 已有导入进程（原子锁被占用） | 0 | `同步中…（其他任务）`，不排队 |
+| `skipped` | 开关关闭 / 目录缺失或不存在 | 0 | `未同步` + 配置提示 |
+| `error` | 超时（>120 秒）、子进程非 0 退出、输出不可解析、启动失败 | 0 | `同步失败（保留原数据）` |
+
+响应固定含 `{status, imported, duration_ms, message}`；`error` 的 `message` 带
+stderr/stdout 尾部（最多 800 字符），便于排查但不刷屏。
+
+### 11.4 节流与单飞
+
+- **节流**：记录“上次成功时间 + 来源指纹”。指纹由 `data.db`、`ZTHC.blk`、`选股输出/*.ebk`、
+  `报告/*.md`、`历史/*.blk`、`日志/盘中信号_*.log`、`T0002\blocknew\{HXCB,HLCH,SLCH,GZCH,RMBK}.blk`
+  的相对路径 + mtime(ns) + size 组成。60 秒内且指纹不变直接 `cached`；文件变了则立即放行。
+  状态只在 Web 进程内存里，重启后首次打开会重新导入一次（幂等）。
+- **单飞**：系统临时目录下的原子锁文件（按状态库路径哈希命名，`O_CREAT|O_EXCL`）。
+  拿不到锁立即返回 `busy`，不排队、不等待；锁超过 150 秒视为残留并自动清理。
+
+### 11.5 子进程与只读边界
+
+- 命令固定为列表参数，无 shell、无字符串拼接：
+  `sys.executable scripts/pick_stats.py import --dir <PICKER_DIR> --tdx <PICKER_TDX> --db <状态库>`。
+- Web 进程所有 SQLite 连接仍是 `mode=ro` + `PRAGMA query_only=ON`；
+  写库只发生在子进程，Web 不持有写连接。
+- 子进程超时 120 秒；超时/失败不会破坏已有表数据，下一次读取仍走原只读路径。
+
+### 11.6 与策略写库并发
+
+- 状态库由策略侧使用 WAL + `busy_timeout=8000ms`；读侧仍只读、`busy_timeout=200ms`。
+- 导入是短事务，正常在秒级完成；与策略写库撞车时，SQLite 会按 `busy_timeout` 重试，
+  超过后导入子进程报错 → 接口返回 `error`，页面保留原数据。
+- **失败重试策略**：不做后台自动重试风暴。下一次切回选股页（受 60 秒节流）或手工
+  `python scripts\pick_stats.py import ...` 即可；`busy` 时等当前导入结束再进页面。
+- 不建议把 `PICKER_DIR` 指到网络盘/同步盘，也不要在盘中高频刷新页面强推导入。
+
+### 11.7 关闭自动导入
+
+```powershell
+# 关闭：启动 Web 前设置，接口固定返回 skipped，前端显示“未同步”
+$env:PICKER_AUTO_IMPORT = "0"
+# 恢复
+Remove-Item Env:PICKER_AUTO_IMPORT
+```
+
+关闭后所有导入行为回到手工命令；`/api/picks`、`/api/funnel`、`/api/pick-stats` 读取不受影响。
+
+### 11.8 测试
+
+```bash
+python -m unittest tests.test_picks_refresh -v
+```
+
+覆盖：配置缺省与开关、目录缺失 `skipped`、query 路径被忽略、非本机 403、
+成功导入并读回、60 秒节流与 mtime 变更放行、锁占用 `busy`、导入失败保留原数据、
+带日志前缀/嵌套 JSON 的输出解析、并发两请求一 `ok` 一 `busy`。
+全部用临时目录造 `.blk/.ebk`，不依赖真实 Windows 路径。

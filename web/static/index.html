@@ -359,6 +359,12 @@
   .event-msg .recovered{color:var(--dim)}
 
   /* ---------- 自动选股 ---------- */
+  .pick-sync{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
+  .pick-sync::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.8}
+  .pick-sync.busy{color:#ffd76a;border-color:rgba(240,185,11,.3);background:rgba(240,185,11,.06)}
+  .pick-sync.busy::before{animation:pulse 1.1s infinite}
+  .pick-sync.ok{color:#8cf5dd;border-color:rgba(45,212,191,.32);background:rgba(45,212,191,.06)}
+  .pick-sync.bad{color:#ff9aa8;border-color:rgba(246,70,93,.32);background:rgba(246,70,93,.07)}
   .pick-notice{margin:0 0 14px;padding:10px 14px;border-radius:10px;font-size:11.5px;line-height:1.6;border:1px solid}
   .pick-notice.warn{color:#ffd76a;border-color:rgba(240,185,11,.3);background:rgba(240,185,11,.06)}
   .pick-notice.bad{color:#ff9aa8;border-color:rgba(246,70,93,.32);background:rgba(246,70,93,.07)}
@@ -818,6 +824,7 @@
           <div class="section-sub">只读展示 stock_picks / funnel_snapshots / board_snapshots / pick_params · 不触发选股、不写库</div>
         </div>
         <div class="section-head-right">
+          <div style="margin-bottom:5px"><span class="pick-sync" id="pickSyncState" title="打开选股页时自动导入一次">—</span></div>
           <div class="pick-toolbar" style="justify-content:flex-end">
             <div class="chip-group" id="pickBatchChips">
               <button class="chip active" data-batch="funnel">funnel</button>
@@ -1003,6 +1010,8 @@
                               last_bar_at / snapshot_ok / db_ok / pools[]
    GET /api/events?since_id=  rows[]（id / ts / level / pool / symbol / message）
    GET /api/stream            SSE: overview / positions / heartbeat
+   POST /api/picks/refresh    打开选股页时触发一次导入（本机；60 秒节流 / 单飞）
+                              → status: ok | cached | busy | skipped | error
    所有响应均可直接返回，或用 { "data": ... } 包裹；本页只读取契约字段，
    不猜测字段、不补造数值。
 
@@ -1078,7 +1087,8 @@ const state = {
   pickBatch: "funnel",
   pickGroup: "month",
   pickHorizon: "1",
-  pickToken: 0
+  pickToken: 0,
+  pickSyncing: false
 };
 
 /* ---------- 基础格式化 ---------- */
@@ -1274,6 +1284,29 @@ async function apiGet(path) {
     throw apiError((body && body.message) || ("HTTP " + res.status), res.status, body);
   }
   if (tolerated) state.degradedMessage = (body && body.message) || "只读数据暂不可用";
+  return body || {};
+}
+async function apiPost(path) {
+  if (MOCK) return {};
+  let res;
+  try {
+    res = await fetch(API_BASE + path, {
+      method: "POST",
+      cache: "no-store",
+      headers: { "Accept": "application/json" }
+    });
+  } catch (err) {
+    throw apiError("无法连接只读服务", 0, null);
+  }
+  const text = await res.text();
+  let body = null;
+  if (text) {
+    try { body = JSON.parse(text); }
+    catch (err) { throw apiError("只读服务返回的不是合法 JSON", res.status, null); }
+  }
+  if (!res.ok) {
+    throw apiError((body && body.message) || ("HTTP " + res.status), res.status, body);
+  }
   return body || {};
 }
 function markServiceDown(message) {
@@ -1686,6 +1719,40 @@ async function loadPicksTab() {
   const token = ++state.pickToken;
   await Promise.allSettled([loadPicks(token), loadFunnel(token), loadPickStats(token)]);
   if (token === state.pickToken) renderPicksPage();
+}
+function setPickSyncState(kind, text, title) {
+  const el = $("#pickSyncState");
+  if (!el) return;
+  el.className = "pick-sync" + (kind ? " " + kind : "");
+  el.textContent = text;
+  el.title = title || text;
+}
+/* 打开「选股」页签时异步触发一次导入；不阻塞首屏，失败保留原有数据。 */
+async function triggerPickSync() {
+  if (MOCK) { setPickSyncState("", "演示模式 · 不触发导入"); return; }
+  if (state.pickSyncing) return;
+  state.pickSyncing = true;
+  setPickSyncState("busy", "同步中…", "正在调用 /api/picks/refresh");
+  try {
+    const result = unwrap(await apiPost("/api/picks/refresh"));
+    const status = result.status || "error";
+    if (status === "ok") {
+      setPickSyncState("ok", "已更新 " + fmtClock(new Date()), result.message || "");
+      await loadPicksTab();
+    } else if (status === "cached") {
+      setPickSyncState("ok", "已是最新", result.message || "");
+    } else if (status === "busy") {
+      setPickSyncState("busy", "同步中…（其他任务）", result.message || "");
+    } else if (status === "skipped") {
+      setPickSyncState("", "未同步", result.message || "自动导入已跳过");
+    } else {
+      setPickSyncState("bad", "同步失败（保留原数据）", result.message || "导入失败");
+    }
+  } catch (err) {
+    setPickSyncState("bad", "同步失败（保留原数据）", err.message || "无法连接只读服务");
+  } finally {
+    state.pickSyncing = false;
+  }
 }
 async function pollOverviewPositions() {
   await Promise.allSettled([loadOverview(), loadPositions()]);
@@ -3573,6 +3640,7 @@ function switchTab(key) {
   } else if (key === "picks") {
     renderPicksPage();
     loadPicksTab();
+    triggerPickSync();
   } else {
     renderPositionsPage();
   }

@@ -699,6 +699,7 @@ try {
         "auto_picks.py",
         "scripts\run_web.py",
         "readside\webapp.py",
+        "readside\picks_refresh.py",
         "web\static\index.html",
         "requirements-web.txt"
     )

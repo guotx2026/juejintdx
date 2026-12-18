@@ -27,10 +27,11 @@ from pathlib import Path
 from typing import Deque, Optional
 
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .db import ROOT_DIR, default_db_path
+from .picks_refresh import refresh_picks
 from .webdata import (
     build_events_payload,
     build_equity_payload,
@@ -186,6 +187,12 @@ class StreamHub:
             except Exception:  # pragma: no cover - 依赖运行环境
                 LOGGER.exception("SSE 快照循环异常，下一轮重试")
             await asyncio.sleep(SNAPSHOT_INTERVAL_SECONDS)
+
+
+def _is_loopback(host: str) -> bool:
+    """只允许本机触发导入；不信任任何转发头。"""
+    value = (host or "").strip().lower()
+    return value in ("127.0.0.1", "::1", "localhost") or value.startswith("127.")
 
 
 def _mount_static(app: FastAPI) -> None:
@@ -349,6 +356,26 @@ def create_app(db_path=None, start_broadcaster: bool = True) -> FastAPI:
             date_from,
             date_to,
         )
+
+    @app.post("/api/picks/refresh")
+    def api_picks_refresh(request: Request):
+        """打开选股页时触发一次导入；写库只发生在隔离子进程。
+
+        只接受本机回环来源，不接受任何路径参数：来源目录来自
+        ``PICKER_DIR`` / ``PICKER_TDX`` 环境变量或部署文档缺省值。
+        """
+        host = request.client.host if request.client else ""
+        if not _is_loopback(host):
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "status": "error",
+                    "imported": 0,
+                    "duration_ms": 0,
+                    "message": "仅允许本机调用该接口",
+                },
+            )
+        return refresh_picks(resolved_db)
 
     # ---- SSE ----
 

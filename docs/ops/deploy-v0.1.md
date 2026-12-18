@@ -573,6 +573,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File D:\juejintdx\deploy\windows\
 $required = @(
   "main.py", "state_store.py", "signals.py", "tdx_blocks.py", "pb_compat.py",
   "auto_picks.py", "requirements-web.txt", "scripts\run_web.py", "readside\webapp.py",
+  "readside\picks_refresh.py",
   "web\static\index.html", "vendor\google\protobuf\__init__.py"
 )
 foreach ($f in $required) {
@@ -1396,6 +1397,43 @@ degraded       :
 
 - 服务固定绑 `127.0.0.1`，只允许本机访问；不要改成 `0.0.0.0`，当前没有登录鉴权。
 - 需要远程看，用 Windows 远程桌面 / SSH 隧道，不要把 8770 直接映射到公网。
+
+### 7.4 选股页自动导入（v0.2，可选）
+
+打开页面「选股」页签时，前端会异步调用一次 `POST /api/picks/refresh`，由 Web 进程拉起
+`scripts\pick_stats.py import` 子进程写库；Web 自己的连接仍是 `mode=ro + query_only`。
+详细机制见 `docs/integration/auto-picks.md` 第 11 节。
+
+**配置（写进 `start_web.bat` 或启动前 PowerShell）**：
+
+```bat
+set PICKER_DIR=C:\Users\guotx\Documents\deepseekharness\自动选股
+set PICKER_TDX=D:\TradePrograms\new_tdx
+```
+
+```powershell
+$env:PICKER_DIR  = "C:\Users\guotx\Documents\deepseekharness\自动选股"
+$env:PICKER_TDX  = "D:\TradePrograms\new_tdx"
+```
+
+- 不设置时按部署文档缺省路径解析；目录不存在返回 `skipped`，页面右上角显示“未同步”，
+  不影响其它接口和已有数据。
+- **关闭自动导入**：在启动 Web 前设置 `PICKER_AUTO_IMPORT=0`（也接受 `false/off/no`），
+  接口固定返回 `skipped`；重新打开需删除该变量或设为 `1` 后重启 Web。
+- 目录只来自环境变量，接口不接受任何路径参数；禁止把 query/body 里的路径拼进命令。
+
+**验证**（Web 窗口保持运行）：
+
+```powershell
+Invoke-RestMethod -Method Post http://127.0.0.1:8770/api/picks/refresh | ConvertTo-Json -Compress
+```
+
+预期返回 `status` 为 `ok / cached / busy / skipped / error` 之一，并带 `imported / duration_ms / message`。
+首次为 `ok`；60 秒内且来源文件未变为 `cached`；与其它导入重叠为 `busy`。
+
+**并发注意**：导入子进程会短暂写 `trader_state.db`，策略侧 WAL + `busy_timeout=8000ms`
+通常可覆盖；若 SQLite 仍报锁冲突，导入返回 `error`，页面保留原数据，不阻塞策略。
+不要通过反复刷新页面强推；等下一次打开页签（受 60 秒节流）或手工执行第 4 节的 `import`。
 
 ---
 
