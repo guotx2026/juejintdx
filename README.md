@@ -11,6 +11,9 @@
 | `vendor/` | 项目内 `protobuf==3.20.3`（gm 声明要求的 `<4` 版本），`main.py` 启动时插到 `sys.path` 最前，只影响策略进程，不动全局环境 |
 | `console.py` | 控制台窗体（tkinter，单独运行） |
 | `state_store.py` | 策略与窗体共享的 SQLite 状态层（池参数、持仓、成交、事件） |
+| `security_names.py` | 证券名称缓存协议（策略盘前写 `meta.security_names`，Web 只读） |
+| `pool_ops.py` | 池配置请求协议（`pool_cli` 写 `meta.pool_request`，策略执行） |
+| `scripts/pool_cli.py` | 池配置命令行：`list / add / remove / update`，见部署手册 §13 |
 | `signals.py` | 均线类信号纯函数（MA、金叉、死叉、MA30 向上） |
 | `tdx_blocks.py` | 通达信板块文件解析（blocknew 目录下的 .blk → 标的代码） |
 | `token.local.example` | token 配置模板，复制为 `token.local` 后填入 |

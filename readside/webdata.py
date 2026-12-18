@@ -33,6 +33,8 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Callable, Optional
 
+import security_names
+
 from . import calibers
 from .db import (
     MAX_LIMIT,
@@ -385,6 +387,14 @@ def unavailable_overview() -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _security_names(conn: sqlite3.Connection) -> dict:
+    """策略盘前写入的证券名称缓存；键缺失/老库时返回空表，不影响持仓读取。"""
+    result = read_meta_json(conn, security_names.META_KEY)
+    if result.get("status") != "ok":
+        return {}
+    return security_names.names_from_meta(result.get("value"))
+
+
 def _prev_close_sources(conn: sqlite3.Connection) -> dict:
     if not table_exists(conn, "positions"):
         return {}
@@ -435,11 +445,16 @@ def build_positions_payload(conn: sqlite3.Connection, trade_date: Optional[str] 
     trade_date = trade_date or today_shanghai()
     view = build_positions_view(conn, trade_date=trade_date, limit=500)
     sources = _prev_close_sources(conn)
+    name_map = _security_names(conn)
     summary = view.get("summary") or calibers.summarize_position_pnl([])
 
     rows = []
     for row in view.get("rows") or []:
         item = {field: row.get(field) for field in POSITION_FIELDS}
+        symbol = str(row.get("symbol") or "").strip().upper()
+        name = name_map.get(symbol)
+        item["name"] = name or None
+        item["name_display"] = security_names.display_name(symbol, name)
         item["prev_close_source"] = sources.get(str(row.get("symbol") or ""))
         item["risk_status"] = _risk_status(row)
         rows.append(item)
@@ -452,6 +467,7 @@ def build_positions_payload(conn: sqlite3.Connection, trade_date: Optional[str] 
     return {
         "trade_date": trade_date,
         "positions": rows,
+        "names": name_map,
         "total": {
             "count": sum(1 for row in rows if _volume(row) > 0),
             "today_pnl": today_pnl_total,
@@ -471,6 +487,7 @@ def unavailable_positions() -> dict:
     return {
         "trade_date": today_shanghai(),
         "positions": [],
+        "names": {},
         "total": {
             "count": 0,
             "today_pnl": None,

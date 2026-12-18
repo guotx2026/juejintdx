@@ -1113,6 +1113,12 @@ function normalizeOverview(body) {
   };
 }
 
+function positionDisplayName(p) {
+  if (p && p.name) return p.name;
+  if (p && p.symbol) return p.symbol + "（未同步）";
+  return "—";
+}
+
 function normalizePositions(body) {
   let p = unwrap(body);
   if (p.positions && !Array.isArray(p.positions) && typeof p.positions === "object") p = p.positions;
@@ -1127,7 +1133,7 @@ function normalizePositions(body) {
     const missingPrevClose = boolOrNull(r.missing_prev_close) === true || r.pnl_basis === "missing";
     return {
       symbol: symbol,
-      name: firstText([r.name, names[symbol]]),
+      name: firstText([r.name, r.name_display, names[symbol]]),
       pool: poolRaw || "池外",
       isOutside: !poolRaw,
       volume: intVal(r.volume),
@@ -2194,7 +2200,7 @@ function renderPositions() {
     const flash = (state.prevPrices[p.symbol] !== undefined && p.price !== null && state.prevPrices[p.symbol] !== p.price) ? " flash" : "";
     return '<tr class="' + rowClass + flash + '" data-symbol="' + esc(p.symbol) + '">' +
       '<td class="l">' + poolBadge + "</td>" +
-      '<td class="l"><div class="code-cell">' + esc(p.symbol || "—") + '</div><div class="name-cell">' + esc(p.name || "—") + "</div></td>" +
+      '<td class="l"><div class="code-cell">' + esc(p.symbol || "—") + '</div><div class="name-cell">' + esc(positionDisplayName(p)) + "</div></td>" +
       '<td class="num">' + (p.volume === null ? "—" : p.volume) + "</td>" +
       "<td>" + sellableCell + "</td>" +
       '<td class="num">' + fmtPrice(p.cost) + "</td>" +
@@ -2280,7 +2286,7 @@ function updateDrawer() {
   const m = positionMetrics(p);
   const risk = riskInfo(p);
   const today = todayMetrics(p);
-  $("#drawerTitle").textContent = (p.symbol || "—") + "  " + (p.name || "—");
+  $("#drawerTitle").textContent = (p.symbol || "—") + "  " + positionDisplayName(p);
   const poolBadge = p.pool === "池外" ? '<span class="badge out">池外持仓</span>' : '<span class="badge pool">' + esc(p.pool) + "</span>";
   $("#drawerSub").innerHTML = poolBadge + '<span class="dim">数据更新 ' + esc(timeOnly(p.updatedAt)) + "</span>";
   $("#drawerPnl").textContent = fmtSignedMoney(p.fpnl);

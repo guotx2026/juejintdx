@@ -56,7 +56,15 @@ from signals import (
     to_closes,
 )
 from state_store import Store, db_path
-from tdx_blocks import read_blk_file, resolve_blk_path
+
+import security_names
+import pool_ops
+from tdx_blocks import (
+    append_symbols,
+    read_blk_file,
+    remove_symbols,
+    resolve_blk_path,
+)
 
 # ==================== 配置区 ====================
 
@@ -713,6 +721,130 @@ def _prepare_prev_close(context):
         )
 
 
+# ==================== 股票名称缓存 ====================
+
+
+def _name_symbols(context):
+    """盘前需要名称的标的：池成分 ∪ 内存持仓 ∪ 库内持仓。"""
+    symbols = set(str(s).upper() for s in (context.symbol_pool or {}))
+    symbols.update(str(s).upper() for s in (context.holdings or {}))
+    try:
+        for row in context.store.read_positions() or []:
+            symbol = str(row.get("symbol") or "").upper()
+            if symbol:
+                symbols.add(symbol)
+    except Exception:
+        pass
+    return sorted(s for s in symbols if s)
+
+
+def _query_security_names(batch):
+    """单批取证券名称：新接口优先，老接口兜底。
+
+    顺序：get_instruments → get_instrumentinfos → get_symbol_infos(1010, ...)。
+    只盘前调用；接口不可用或返回空时返回 {}，不抛异常、不影响盘前其它步骤。
+    """
+    symbols = ",".join(batch)
+    for func_name in ("get_instruments", "get_instrumentinfos"):
+        func = globals().get(func_name)
+        if not callable(func):
+            continue
+        try:
+            rows = func(
+                symbols=symbols,
+                fields="symbol,sec_name",
+                skip_suspended=False,
+                skip_st=False,
+                df=False,
+            )
+        except TypeError:
+            # 老版本签名没有 skip_suspended / skip_st
+            try:
+                rows = func(symbols=symbols, fields="symbol,sec_name", df=False)
+            except Exception:
+                continue
+        except Exception:
+            continue
+        names = security_names.normalize_records(rows)
+        if names:
+            return names
+
+    # 公版/新版通用数据接口：sec_type1=1010 股票，返回全部字段（含 sec_name）
+    func = globals().get("get_symbol_infos")
+    if callable(func):
+        try:
+            rows = func(1010, symbols=symbols, df=False)
+        except Exception:
+            rows = None
+        names = security_names.normalize_records(rows)
+        if names:
+            return names
+    return {}
+
+
+def _fetch_security_names(symbols):
+    """分批批量取名称；单批失败只丢该批，不重试逐只接口。"""
+    names = {}
+    for start in range(0, len(symbols), SUBSCRIBE_CHUNK):
+        names.update(_query_security_names(symbols[start : start + SUBSCRIBE_CHUNK]))
+    return names
+
+
+def _prepare_security_names(context):
+    """盘前批量刷新证券名称，写入 meta.security_names。
+
+    只在 pre_open_prepare 里调用：与复权昨收一起做一次批量查询。
+    盘中 _snapshot/ui_refresh 不查行情，名称缺失由页面显示“代码（未同步）”。
+    """
+    if not UI_EXPORT:
+        return
+    symbols = _name_symbols(context)
+    if not symbols:
+        return
+
+    cached = security_names.names_from_meta(
+        context.store.get_meta(security_names.META_KEY)
+    )
+    updates = _fetch_security_names(symbols)
+    payload = security_names.build_meta(
+        symbols,
+        cached,
+        updates,
+        _today(context),
+        _ts_text(_now(context)),
+    )
+    _meta_write(context, {security_names.META_KEY: payload})
+
+    if not updates:
+        _event(
+            context,
+            "证券名称同步失败（行情接口不可用或无返回），沿用缓存；"
+            "页面缺失的名称显示“代码（未同步）”",
+            level="WARN",
+            key="names-fail",
+            every=0,
+        )
+        return
+
+    missing = [s for s in symbols if s not in payload["names"]]
+    _event(
+        context,
+        "证券名称已同步 %d 只（缓存共 %d 只）"
+        % (len(updates), len(payload["names"])),
+        key="names",
+        every=0,
+    )
+    if missing:
+        _event(
+            context,
+            "仍有 %d 只取不到名称（页面显示未同步，次日盘前重试）: %s"
+            % (len(missing), ",".join(missing[:10])),
+            level="WARN",
+            key="names-missing",
+            every=0,
+        )
+
+
 def _capture_close_snapshot(context):
     """收盘定格时把各持仓最新价落成下一交易日的昨收快照（只用内存最新价，不查行情）。"""
     closes = {}
@@ -1127,7 +1259,272 @@ def _maybe_handle_pool_add(context):
     )
 
 
+# ==================== 池配置请求（CLI / 脚本） ====================
+
+
+def _pool_blk_note(context, pool, added=(), removed=()):
+    """把成分变更回写通达信 .blk，避免次日盘前同步被旧文件覆盖。"""
+    cfg = context.pool_cfgs.get(pool) or {}
+    blk_file = (cfg.get("blk_file") or "").strip() or (pool + ".blk")
+    path = resolve_blk_path(_tdx_dir(context), blk_file)
+    if not path:
+        return "未找到板块文件 %s，本次只在终端生效，次日盘前同步会被覆盖" % blk_file
+    try:
+        parts = []
+        if added:
+            added_n, skipped_n = append_symbols(path, added)
+            parts.append("新增 %d、跳过 %d" % (added_n, skipped_n))
+        if removed:
+            removed_n = remove_symbols(path, removed)
+            parts.append("删除 %d" % removed_n)
+    except Exception as exc:
+        return "写入 %s 失败: %s" % (os.path.basename(path), exc)
+    return "%s %s" % (os.path.basename(path), "、".join(parts) or "无变化")
+
+
+def _apply_pool_update(context, pools, request):
+    """update：改参数 / 重命名 / 新建；参数表与内存同时刷新。"""
+    pool = request["pool"]
+    new_name = request.get("new_name") or ""
+    existing = pools.get(pool)
+    if existing is None and not request.get("allow_create"):
+        raise ValueError("池 %s 不在参数表里；新建请加 --create" % pool)
+    if new_name and new_name in pools:
+        raise ValueError("目标池名 %s 已存在" % new_name)
+
+    params = pool_ops.merge_params(existing, request.get("params") or {})
+    if new_name and not request.get("params", {}).get("blk_file"):
+        # 重命名但没指定新板块文件：显式沿用旧文件名，避免盘前找不到 <新池名>.blk
+        old_blk = (existing or {}).get("blk_file") or ""
+        params["blk_file"] = old_blk or (pool + ".blk")
+
+    if new_name:
+        symbols = None
+        try:
+            symbols = universe_get_symbols(universe_name=pool)
+        except Exception:
+            symbols = None
+        row = dict(params)
+        row["pool_name"] = new_name
+        context.store.upsert_pool(row)
+        try:
+            if symbols:
+                universe_set(universe_name=new_name, universe_symbols=list(symbols))
+        except Exception:
+            # 终端写入失败时回滚刚建的新参数行，避免留下一个空壳池
+            context.store.delete_pool(new_name)
+            raise
+        context.store.delete_pool(pool)
+
+        manual = dict(getattr(context, "manual_pool_map", {}) or {})
+        if manual:
+            for sym, owner in list(manual.items()):
+                if owner == pool:
+                    manual[sym] = new_name
+            context.manual_pool_map = manual
+            context.store.set_meta("manual_pool_map", manual)
+        for holding in (context.holdings or {}).values():
+            if (holding or {}).get("pool") == pool:
+                holding["pool"] = new_name
+        if not symbols:
+            note = "旧池成分读取为空，新池将在下次盘前按 %s 同步" % params["blk_file"]
+        else:
+            note = "已复制 %d 只成分到新池名" % len(symbols)
+        message = "池 %s 已重命名为 %s（参数沿用，%s）" % (pool, new_name, note)
+    else:
+        row = dict(params)
+        row["pool_name"] = pool
+        context.store.upsert_pool(row)
+        message = "池 %s 参数已更新" % pool
+
+    _load_params(context, force=True)
+    if new_name:
+        _load_universe(context, force=True)
+        _refresh_universe_after_subscribe(context)
+    context.universe_dirty = False
+    _snapshot(context, force=True)
+    _event(
+        context,
+        message + "；策略已重新加载参数（下一轮 on_bar 使用新参数）",
+        pool=new_name or pool,
+        key="pool-update",
+        every=0,
+    )
+    return {
+        "status": "ok",
+        "action": "update",
+        "pool": new_name or pool,
+        "message": message,
+    }
+
+
+def _apply_pool_add(context, pools, request):
+    """add：把代码合并进终端标的池，并回写 .blk。"""
+    pool = request["pool"]
+    if pool not in pools:
+        raise ValueError("池 %s 不在参数表里；请先 update --create" % pool)
+
+    try:
+        current = universe_get_symbols(universe_name=pool)
+    except Exception as exc:
+        raise ValueError("读取池 %s 成分失败: %s" % (pool, exc))
+    current = [str(s).strip().upper() for s in (current or []) if str(s).strip()]
+    added = [s for s in request["symbols"] if s not in current]
+    if not added:
+        return {
+            "status": "ok",
+            "action": "add",
+            "pool": pool,
+            "message": "所选代码都已在池 %s 中" % pool,
+        }
+
+    merged = current + added
+    universe_set(universe_name=pool, universe_symbols=merged)
+    note = _pool_blk_note(context, pool, added=added)
+
+    manual = dict(getattr(context, "manual_pool_map", {}) or {})
+    for symbol in added:
+        manual[symbol] = pool
+        context.symbol_pool[symbol] = pool  # 池成分暂时读不到时也能显示归属
+        if symbol in context.holdings:
+            context.holdings[symbol]["pool"] = pool
+    context.manual_pool_map = manual
+    context.store.set_meta("manual_pool_map", manual)
+    _load_universe(context, force=True)
+    _refresh_universe_after_subscribe(context)
+    context.universe_dirty = False
+    _rebuild_holdings_from_positions(context)  # 已持仓的立刻按该池参数接管
+    _snapshot(context, force=True)
+
+    message = "池 %s 新增 %d 只（池内共 %d 只）: %s；%s" % (
+        pool,
+        len(added),
+        len(merged),
+        ",".join(added[:10]),
+        note,
+    )
+    _event(context, message, pool=pool, key="pool-add-cli", every=0)
+    return {"status": "ok", "action": "add", "pool": pool, "message": message}
+
+
+def _apply_pool_remove(context, pools, request):
+    """remove：从终端标的池剔除代码，并回写 .blk；已持仓不强制平仓。"""
+    pool = request["pool"]
+    if pool not in pools:
+        raise ValueError("池 %s 不在参数表里" % pool)
+
+    try:
+        current = universe_get_symbols(universe_name=pool)
+    except Exception as exc:
+        raise ValueError("读取池 %s 成分失败: %s" % (pool, exc))
+    current = [str(s).strip().upper() for s in (current or []) if str(s).strip()]
+    removed = [s for s in request["symbols"] if s in current]
+    if not removed:
+        return {
+            "status": "ok",
+            "action": "remove",
+            "pool": pool,
+            "message": "所选代码都不在池 %s 中" % pool,
+        }
+
+    remaining = [s for s in current if s not in request["symbols"]]
+    universe_set(universe_name=pool, universe_symbols=remaining)
+    note = _pool_blk_note(context, pool, removed=removed)
+
+    manual = dict(getattr(context, "manual_pool_map", {}) or {})
+    changed = False
+    for symbol in removed:
+        if manual.get(symbol) == pool:
+            manual.pop(symbol, None)
+            changed = True
+    if changed:
+        context.manual_pool_map = manual
+        context.store.set_meta("manual_pool_map", manual)
+    _load_universe(context, force=True)
+    context.universe_dirty = False
+    _snapshot(context, force=True)
+
+    held = [s for s in removed if s in context.holdings]
+    message = "池 %s 移除 %d 只（剩余 %d 只）: %s；%s" % (
+        pool,
+        len(removed),
+        len(remaining),
+        ",".join(removed[:10]),
+        note,
+    )
+    if held:
+        message += "。已持仓的 %s 不再新开仓，仍按买入时止盈止损和死叉管理" % ",".join(
+            held[:10]
+        )
+    _event(context, message, pool=pool, key="pool-remove-cli", every=0)
+    return {"status": "ok", "action": "remove", "pool": pool, "message": message}
+
+
+def _apply_pool_request(context, request):
+    """执行一条池配置请求；异常转成 error 结果，不打断定时器。"""
+    try:
+        normalized = pool_ops.validate_request(request)
+    except Exception as exc:
+        _event(
+            context,
+            "池配置请求无效: %s" % exc,
+            level="ERROR",
+            key="pool-req-bad",
+            every=0,
+        )
+        return {
+            "status": "error",
+            "action": str(request.get("action") or ""),
+            "pool": str(request.get("pool") or ""),
+            "message": str(exc),
+        }
+
+    action = normalized["action"]
+    pool = normalized["pool"]
+    pools = {row["pool_name"]: row for row in context.store.load_pools()}
+    try:
+        if action == "update":
+            return _apply_pool_update(context, pools, normalized)
+        if action == "add":
+            return _apply_pool_add(context, pools, normalized)
+        return _apply_pool_remove(context, pools, normalized)
+    except Exception as exc:
+        _event(
+            context,
+            "池配置执行失败（%s %s）: %s" % (action, pool, exc),
+            level="ERROR",
+            pool=pool,
+            key="pool-req-err|" + pool,
+            every=0,
+        )
+        return {"status": "error", "action": action, "pool": pool, "message": str(exc)}
+
+
+def _maybe_handle_pool_request(context):
+    """CLI/脚本写 meta.pool_request，策略在这里统一执行并回写结果。"""
+    request = context.store.get_meta(pool_ops.REQUEST_KEY) or {}
+    if not isinstance(request, dict):
+        return
+    try:
+        stamp = float(request.get("ts") or 0)
+    except (TypeError, ValueError):
+        return
+    done = float(getattr(context, "pool_request_done", 0) or 0)
+    if stamp <= done:
+        return
+    context.pool_request_done = stamp
+
+    result = _apply_pool_request(context, request)
+    result["ts"] = stamp
+    result["at"] = _ts_text(_now(context))
+    try:
+        context.store.set_meta(pool_ops.RESULT_KEY, result)
+    except Exception:
+        pass
+
+
 # ==================== 行情工具 ====================
+
 
 
 def _bar_closes(context, symbol):
@@ -1595,6 +1992,7 @@ def ui_refresh(*args):
         )  # 内部按 PARAM_RELOAD_SECONDS 节流；新加池不必等下一根 bar
         _snapshot(context, force=True)
         _maybe_handle_tdx_request(context)
+        _maybe_handle_pool_request(context)
         _maybe_handle_pool_add(context)
         _ensure_holdings_subscribed(context)
         if getattr(context, "universe_dirty", False):
@@ -2068,6 +2466,11 @@ def init(context):
     context.tdx_sync_done = 0.0
     context.universe_dirty = False
     context.pool_add_done = 0.0
+    result_meta = context.store.get_meta(pool_ops.RESULT_KEY) or {}
+    try:
+        context.pool_request_done = float(result_meta.get("ts") or 0)
+    except (TypeError, ValueError, AttributeError):
+        context.pool_request_done = 0.0
     context.manual_pool_map = context.store.get_meta("manual_pool_map", {}) or {}
     context.last_param_reload = 0.0
     context.last_snapshot = 0.0
@@ -2095,6 +2498,7 @@ def init(context):
     _rebuild_holdings_from_positions(context)
     _snapshot(context, force=True)
     _maybe_handle_tdx_request(context)
+    _maybe_handle_pool_request(context)
     _maybe_handle_pool_add(context)
     _meta_write(
         context,
@@ -2154,6 +2558,7 @@ def pre_open_prepare(context):
     _refresh_universe_after_subscribe(context)
     _rebuild_holdings_from_positions(context)
     _prepare_prev_close(context)  # 盘前批量取复权昨收，供持仓今日盈亏
+    _prepare_security_names(context)  # 盘前批量刷新证券名称，供页面显示
     _record_equity(context, force=True)  # 盘前先落一条当日起始权益
     _event(
         context, "盘前准备完成：池 %s" % context.pool_symbols, key="preopen", every=0

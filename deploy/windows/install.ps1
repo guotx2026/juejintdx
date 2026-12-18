@@ -205,7 +205,8 @@ function Get-PythonExe {
 function Get-SourceCodeSnapshot {
     if (-not $SourceDir) { return "" }
     $parts = @()
-    foreach ($name in @("main.py", "state_store.py", "signals.py", "tdx_blocks.py", "pb_compat.py")) {
+    foreach ($name in @("main.py", "state_store.py", "signals.py", "tdx_blocks.py", "pb_compat.py",
+                        "security_names.py", "pool_ops.py")) {
         $p = Join-Path $SourceDir $name
         if (Test-Path -LiteralPath $p) {
             $item = Get-Item -LiteralPath $p
@@ -294,6 +295,7 @@ function Install-SourceCode {
     }
     $items = @(
         "main.py", "state_store.py", "signals.py", "tdx_blocks.py", "pb_compat.py",
+        "security_names.py", "pool_ops.py",
         "console.py", "trade_stats.py", "requirements-web.txt", "README.md",
         "scripts", "readside", "web", "vendor", "docs", "deploy", "tests"
     )
@@ -692,6 +694,8 @@ try {
     $required = @(
         "main.py",
         "state_store.py",
+        "security_names.py",
+        "pool_ops.py",
         "scripts\run_web.py",
         "readside\webapp.py",
         "web\static\index.html",

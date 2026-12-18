@@ -28,6 +28,8 @@
 - [9. 次日开盘验收清单](#9-次日开盘验收清单)
 - [10. 回滚方案](#10-回滚方案)
 - [11. 不要做的事](#11-不要做的事)
+- [12. 股票名称](#12-股票名称)
+- [13. 池配置怎么改](#13-池配置怎么改)
 - [附录 A：常用 SQL 查询包](#附录-a常用-sql-查询包)
 - [附录 B：故障速查表](#附录-b故障速查表)
 
@@ -75,7 +77,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1
 **脚本行为**：
 
 1. 校验目标目录不在 C 盘源目录内；每次写操作前都做只读校验。
-2. 复制代码：`main.py`、`state_store.py`、`signals.py`、`tdx_blocks.py`、`pb_compat.py`、`console.py`、`trade_stats.py`、`scripts/`、`readside/`、`web/`、`vendor/`、`docs/`、`deploy/`、`requirements-web.txt`。
+2. 复制代码：`main.py`、`state_store.py`、`signals.py`、`tdx_blocks.py`、`pb_compat.py`、`security_names.py`、`pool_ops.py`、`console.py`、`trade_stats.py`、`scripts/`、`readside/`、`web/`、`vendor/`、`docs/`、`deploy/`、`requirements-web.txt`。
 3. 复制 `trader_state.db` 及存在的 `-wal`/`-shm`：复制前打印源/目标并确认；默认不覆盖 D 盘已有库；复制后执行 `PRAGMA integrity_check`，不通过即停。
 4. 建 `D:\juejintdx\.venv-web` 并 `pip install -r requirements-web.txt`；离线用 `-SkipWebDeps` 跳过。
 5. 生成 `start_web.bat`（设置 `TRADER_STATE_DB`、`WEB_PORT`，调用 `scripts\run_web.py`）和 `启动策略.txt`。
@@ -592,7 +594,7 @@ Get-Item (Join-Path $SRC_DIR "main.py") | Select-Object FullName, LastWriteTime
 
 ### 2.3 检查依赖文件是否齐全
 
-**目的**：新 `main.py` 仍然依赖 `pb_compat.py`、`signals.py`、`tdx_blocks.py`、`vendor/`。只替换两个文件的前提是策略目录本来就有这些文件。
+**目的**：新 `main.py` 仍然依赖 `pb_compat.py`、`signals.py`、`tdx_blocks.py`、`security_names.py`、`pool_ops.py`、`vendor/`。只替换两个文件的前提是策略目录本来就有这些文件。
 
 **命令**：
 
@@ -601,6 +603,8 @@ $required = @(
   "pb_compat.py",
   "signals.py",
   "tdx_blocks.py",
+  "security_names.py",
+  "pool_ops.py",
   "vendor\google\protobuf\__init__.py"
 )
 foreach ($f in $required) {
@@ -613,12 +617,14 @@ foreach ($f in $required) {
 
 **失败怎么办**：
 
-- 缺 `pb_compat.py` / `signals.py` / `tdx_blocks.py`：从仓库补齐（仍然不要覆盖配置和库）：
+- 缺 `pb_compat.py` / `signals.py` / `tdx_blocks.py` / `security_names.py` / `pool_ops.py`：从仓库补齐（仍然不要覆盖配置和库）：
 
 ```powershell
-Copy-Item (Join-Path $REPO "pb_compat.py")  (Join-Path $STRAT_DIR "pb_compat.py")  -Force
-Copy-Item (Join-Path $REPO "signals.py")    (Join-Path $STRAT_DIR "signals.py")    -Force
-Copy-Item (Join-Path $REPO "tdx_blocks.py") (Join-Path $STRAT_DIR "tdx_blocks.py") -Force
+Copy-Item (Join-Path $REPO "pb_compat.py")       (Join-Path $STRAT_DIR "pb_compat.py")       -Force
+Copy-Item (Join-Path $REPO "signals.py")         (Join-Path $STRAT_DIR "signals.py")         -Force
+Copy-Item (Join-Path $REPO "tdx_blocks.py")      (Join-Path $STRAT_DIR "tdx_blocks.py")      -Force
+Copy-Item (Join-Path $REPO "security_names.py")  (Join-Path $STRAT_DIR "security_names.py")  -Force
+Copy-Item (Join-Path $REPO "pool_ops.py")        (Join-Path $STRAT_DIR "pool_ops.py")        -Force
 ```
 
 - 缺 `vendor/`：复制整个 `vendor` 目录，`main.py` 要靠它把 protobuf 3.20.3 插到 `sys.path` 最前：
@@ -1859,6 +1865,237 @@ C:\Users\guotx\Documents\DuMate\掘金量化\multi_pool_trader\main.py
 
 7. **不要把 `fastapi`/`uvicorn` 装进终端策略的 Python。**
    Web 用独立 venv；终端策略环境需要 `protobuf<4`，随便装包可能把 gm SDK 弄坏。
+
+---
+
+## 12. 股票名称
+
+### 12.1 名称从哪里来
+
+策略只在**盘前**取一次证券名称，和复权昨收走同一条路径：
+
+* 触发点：每日 09:15 的 `pre_open_prepare` → `_prepare_security_names()`；
+* 取数范围：当前池成分 ∪ 策略内存持仓 ∪ `positions` 表里的持仓；
+* 接口：优先 `get_instruments(symbols=..., fields="symbol,sec_name",
+  skip_suspended=False, skip_st=False)`，失败自动退 `get_instrumentinfos`，
+  再退公版 `get_symbol_infos(1010, symbols=...)`；按 40 只一批，一次盘前最多十几批；
+* 落库位置：`meta.security_names`，结构如下（`names` 是 `代码 -> 名称`）：
+
+```json
+{
+  "names": {"SHSE.600000": "浦发银行", "SZSE.000001": "平安银行"},
+  "date": "2026-12-18",
+  "updated_at": "2026-12-18 09:15:03",
+  "missing": 0
+}
+```
+
+**盘中不会查名称**：`_snapshot()`、`ui_refresh()` 和 Web 的 3 秒刷新都只读这份
+meta 缓存，不新增行情调用，不影响交易效率。
+
+### 12.2 页面怎么显示
+
+`/api/positions` 每行新增两个字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `name` | 缓存里的名称；没有时为 `null` |
+| `name_display` | 有名称用名称，没有回落成 `代码（未同步）`，**不会是空白** |
+
+Web 持仓表的“代码 / 名称”列、持仓详情抽屉标题都使用 `name_display`。
+老库没有 `meta.security_names`、或持仓没有名称时，页面照常工作，只是名称显示
+“代码（未同步）”，盈亏、风控、止盈止损列都不受影响。
+
+### 12.3 时间线与新买入标的
+
+| 场景 | 什么时候有名称 |
+| --- | --- |
+| 升级/部署后第一次 | 下一个交易日 09:15 盘前补齐；此前显示“代码（未同步）” |
+| 当天买入、但 09:15 已在池成分里 | 立即有名称（盘前已按池成分取过） |
+| 盘中临时加池、手工买入、池外持仓 | 当天显示“代码（未同步）”，次日 09:15 自动补 |
+| 行情接口失败/无权限 | 保留旧缓存并写 WARN 事件；缺失项继续显示“未同步”，次日重试 |
+
+因此“当天新开仓的票没有名称”是预期行为，不需要盘中补查；次日盘前会自动覆盖。
+
+### 12.4 验证
+
+```sql
+-- 名称缓存（JSON）
+SELECT key, value, updated_at FROM meta WHERE key='security_names';
+
+-- 事件里应能看到“证券名称已同步 N 只”
+SELECT ts, level, message FROM events
+WHERE message LIKE '证券名称%' ORDER BY id DESC LIMIT 5;
+```
+
+Web 侧直接看接口：
+
+```powershell
+# 浏览器或 curl 打开 8770
+# /api/positions 的 positions[].name / name_display
+```
+
+### 12.5 不要做的事
+
+1. 不要在 `_snapshot()`、`ui_refresh()` 或 Web 请求里加名称查询——那会把行情
+   调用带进盘中高频路径。
+2. 不要为了补名称手工改 `positions` 表；名称只来自 `meta.security_names`。
+3. 接口取不到名称时不要拿代码/成本价顶替 `name`，页面会用“未同步”明确标识。
+
+---
+
+## 13. 池配置怎么改
+
+### 13.1 先分清两层配置
+
+| 层 | 存在哪里 | 谁读 | 谁写 |
+| --- | --- | --- | --- |
+| **池参数**：`max_symbols`、`buy_amount`、`take_profit`、`stop_loss`、`trail_trigger`、`trail_drawdown`、`blk_file` | SQLite `pools` 表 | 策略 `_load_params()`，每 30 秒热加载 | `console.py` 表单，或 `scripts/pool_cli.py update`（策略代写） |
+| **池成分**：股票代码列表 | 终端标的池（universe），源头是通达信 `.blk` | 策略 `_load_universe()` → `universe_get_symbols()` | 盘前 `.blk` 覆盖、`console.py`「立即同步/加入选中股票」、`pool_cli add/remove`（策略 `universe_set`） |
+
+相关 meta 键各管什么：
+
+| 键 | 作用 |
+| --- | --- |
+| `meta.pool_names` | 策略加载到的池名快照，只给界面展示 |
+| `meta.pool_sizes` | 每个池当前成分数量快照，只给界面展示 |
+| `meta.tdx_dir` | 通达信 `blocknew` 目录；盘前和“立即同步”都从这里读 `.blk` |
+| `meta.tdx_sync_request` | 界面点「立即同步标的池」写入的时间戳；策略 3 秒内轮询并**全量覆盖**各池成分 |
+| `meta.pool_add_request` | 控制台「加入选中股票」写的加池请求（`ts/pool/symbols`） |
+| `meta.pool_request` | `pool_cli` 写的统一请求（`add/remove/update`），策略执行后回写 `meta.pool_request_result` |
+
+**池成分不在 SQLite 里。** 所以“改池”不能只改数据库：参数改表，成分必须走
+终端 universe，并同时把 `.blk` 改掉，否则次日盘前会被旧 `.blk` 覆盖。
+
+### 13.2 入口 A：控制台（适合人工改参数、加持仓）
+
+从部署目录启动（`console.py` 只用标准库，不需要终端 Python）：
+
+```bat
+cd /d D:\juejintdx
+python console.py
+```
+
+* 不设 `TRADER_STATE_DB` 时，`console.py` 读自己所在目录的
+  `D:\juejintdx\trader_state.db`，与策略一致；
+* 库在别处时：`python console.py --db D:\path\trader_state.db`；
+* 「池参数」页保存后，策略在 **30 秒内**（`PARAM_RELOAD_SECONDS`）重新加载；
+* 「加入选中股票」和「立即同步标的池」由策略在 **约 3 秒内**消费；
+* 限制：控制台只能**加**成分，不能删单个成分；删/改名用 `pool_cli` 或直接改
+  `.blk` 后点「立即同步」。
+
+### 13.3 入口 B：`scripts/pool_cli.py`（适合脚本、批量、可审计）
+
+```bat
+cd /d D:\juejintdx
+
+rem 看当前参数 + .blk 成分数量（纯只读）
+python scripts\pool_cli.py list
+
+rem 看具体代码
+python scripts\pool_cli.py list --symbols
+
+rem 改参数（8% / 8 / 0.08 三种写法都行）
+python scripts\pool_cli.py update --pool 池A --max-symbols 3 --buy-amount 12000 ^
+    --take-profit 8% --stop-loss 4% --blk-file A.blk
+
+rem 新建池（参数缺省时用 3 只 / 1 万 / 8% / 4%）
+python scripts\pool_cli.py update --pool 池C --create --max-symbols 2
+
+rem 新建池只有参数行，成分还要 add，或在 blocknew 放 <池名>.blk 后点“立即同步”
+rem 加 / 删成分（自动写 .blk，避免次日盘前被覆盖）
+python scripts\pool_cli.py add --pool 池A --symbol 600000 --symbol 000001
+python scripts\pool_cli.py remove --pool 池A --symbol 600000
+
+rem 重命名（建议同时指定 --blk-file，避免盘前找 <新池名>.blk）
+python scripts\pool_cli.py update --pool 池A --new-name 池A2 --blk-file A.blk
+
+rem 等策略执行完并打印结果
+python scripts\pool_cli.py add --pool 池A --symbol 600519 --wait 10
+```
+
+它**不直接改 `pools` 表**，而是写 `meta.pool_request`；策略在 `init` 和
+`ui_refresh`（约 3 秒）里读取，依次完成：
+
+1. `update`：`store.upsert_pool` / `delete_pool`，必要时复制 universe、改
+   `manual_pool_map` 与持仓池名；
+2. `add/remove`：`universe_get_symbols` → 合并/剔除 → `universe_set`，并把
+   `append_symbols` / `remove_symbols` 回写 `.blk`；
+3. `_load_params(force=True)`、`_load_universe(force=True)`、补订阅、刷快照；
+4. 把 `status/message` 写回 `meta.pool_request_result`（`--wait` 就是等这个键）。
+
+策略没运行时，请求会留在 `meta.pool_request`，下次启动时执行；连续提交多条时，
+只执行 `ts` 最大的一条。
+
+### 13.4 入口 C：直接改 `.blk` + 立即同步（适合整池替换）
+
+1. 编辑 `D:\TradePrograms\new_tdx\T0002\blocknew\<池>.blk`（每行一个 7 位代码，
+   如 `1600000`；也兼容 6 位）；
+2. 控制台点「立即同步标的池」，或等次日 09:15 盘前自动同步；
+3. 只有 `pools` 表里有同名池参数，成分才会被策略加载。
+
+`blk_file` 留空时按 `<池名>.blk` 找文件；文件名与池名不一致时日志会 WARN。
+
+### 13.5 生效时间
+
+| 操作 | 生效时间 |
+| --- | --- |
+| 改 `pools` 参数（控制台保存 / `pool_cli update`） | ≤ 30 秒（策略 `_load_params` 节流） |
+| `pool_cli add/remove`、控制台加池 | ≤ 3 秒（策略定时器）；策略未运行则下次启动 |
+| 控制台「立即同步」 | ≤ 3 秒，且会用 `.blk` **全量覆盖**各池成分 |
+| 手工改 `.blk` | 不主动生效；等下次盘前 09:15 或点「立即同步」 |
+
+### 13.6 盘中改池的影响（务必先看）
+
+1. **改 `max_symbols` / `buy_amount`**：立即影响之后的新开仓（名额、下单金额），
+   不会加仓、也不会卖出已有持仓。
+2. **改 `take_profit` / `stop_loss` / 回落参数**：**不会重算已持仓的止盈止损价**。
+   持仓在买入/接管时已把价位存进内存，改参数只影响之后新买入的标的；重启策略后
+   启动接管才会按当前参数重新计算。这是现有交易逻辑，本次没有改动。
+3. **加成分**：下一轮定时器补订阅；该标的**第一根 bar 只建立跟踪、不判买**，
+   从第二根 bar 起才可能触发买入，避免用回补的历史 bar 误买。
+4. **删成分**：已持仓**不平仓**，仍保留订阅，继续按原止盈止损和死叉管理；只是
+   不再新开仓。若该代码同时属于别的池，会按池名排序归到第一个池。
+5. **删池**（控制台删除，CLI 不提供）：已持仓会失去池参数，只按死叉卖出；请先
+   确认这些持仓能接受没有止盈止损。
+6. **重命名池**：参数表新建 + 旧行删除，成分复制到新 universe；旧 universe 不会
+   自动删除，会残留在终端。`blk_file` 没指定时沿用旧文件名；指定了就要保证对应
+   `.blk` 存在，否则盘前会告警并保留原成分。已有持仓的池名会改到新名字，但止盈
+   止损价不变。
+7. **空池**：`remove` 掉最后一只后，universe 为空，该池不会再有买入信号；参数仍
+   在表里，下一只 `add` 后会恢复。
+8. **`.blk` 写不进去**（目录不对/文件不存在）：`pool_cli` 的返回 message 会明确
+   写“只在终端生效，次日盘前同步会被覆盖”；请先修 `meta.tdx_dir` 或文件名。
+
+### 13.7 池到底在哪里改（结论）
+
+* **改参数** → 改 `pools` 表：用 `console.py` 的「池参数」页，或
+  `python scripts\pool_cli.py update ...`。两条入口最终都由策略
+  `_load_params` 读表生效。
+* **改成分** → 改终端标的池：用 `console.py`「加入选中股票」/「立即同步」，或
+  `python scripts\pool_cli.py add|remove`；长期真相是 `.blk`，策略盘前会用它覆盖。
+* **不要**用 SQLite 工具直接改 `pools` 或手工改 universe 来“绕过策略”；Web 8770
+  是只读的，本来就不提供改池入口。
+
+### 13.8 验证
+
+```sql
+-- 参数是否落表
+SELECT pool_name, max_symbols, buy_amount, take_profit, stop_loss, blk_file, updated_at
+FROM pools ORDER BY pool_name;
+
+-- 请求与执行结果
+SELECT key, value, updated_at FROM meta
+WHERE key IN ('pool_request','pool_request_result','pool_sizes','pool_names','tdx_dir');
+
+-- 策略是否真的执行了
+SELECT ts, level, pool, message FROM events
+WHERE message LIKE '池 %' OR message LIKE '%参数已更新%'
+ORDER BY id DESC LIMIT 10;
+```
+
+`python scripts\pool_cli.py list --symbols` 可以同时看参数和 `.blk` 里的代码；
+`--wait 10` 能直接看到策略返回的 `ok/error` 和 message。
 
 ---
 

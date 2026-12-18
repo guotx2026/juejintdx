@@ -121,6 +121,34 @@ def append_symbols(path, symbols):
     return added, skipped
 
 
+def remove_symbols(path, symbols):
+    """从 .blk 删除指定 symbol，返回删除的行数；其余行原样保留。
+
+    匹配规则与 :func:`read_blk_file` 一致（7 位前缀码或 6 位代码），
+    因此传 ``SHSE.600000`` 能删掉文件里的 ``1600000`` 或 ``600000``。
+    """
+    targets = {
+        str(symbol or "").strip().upper()
+        for symbol in (symbols or [])
+        if str(symbol or "").strip()
+    }
+    if not targets:
+        return 0
+    with io.open(path, "r", encoding="utf-8-sig", errors="ignore", newline="") as fp:
+        lines = fp.readlines()
+    kept, removed = [], 0
+    for line in lines:
+        symbol = parse_tdx_code(line)
+        if symbol and symbol in targets:
+            removed += 1
+            continue
+        kept.append(line)
+    if removed:
+        with io.open(path, "w", encoding="ascii", errors="ignore", newline="") as fp:
+            fp.write("".join(kept))
+    return removed
+
+
 def list_blk_files(tdx_dir):
     """列出目录下的 .blk 文件名（含扩展名，忽略 .bak 等备份），按名称排序。"""
     if not tdx_dir or not os.path.isdir(tdx_dir):
