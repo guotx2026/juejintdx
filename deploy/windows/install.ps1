@@ -37,6 +37,10 @@
 .PARAMETER Port
     Web 端口，默认 8770，写入 start_web.bat 的 WEB_PORT。
 
+.PARAMETER NoBrowser
+    生成的 start_web.bat 默认不自动打开浏览器（写入 START_OPEN_BROWSER=0）。
+    服务器 / 计划任务 / 远程桌面场景使用；需要时仍可在运行时用 START_OPEN_BROWSER=1 覆盖。
+
 .PARAMETER TargetDir
     安装目录，默认 D:\juejintdx。
 
@@ -67,6 +71,7 @@ param(
     [switch]$Force,
     [ValidateRange(1, 65535)]
     [int]$Port = 8770,
+    [switch]$NoBrowser,
     [string]$TargetDir = "D:\juejintdx",
     [string]$SourceDir = "C:\Users\guotx\Documents\DuMate\掘金量化\multi_pool_trader",
     [string]$GitRemote = "https://github.com/guotx2026/juejintdx.git",
@@ -485,37 +490,71 @@ function Install-WebEnvironment {
 function Write-LaunchScripts {
     Invoke-Step "5/8 生成 start_web.bat 与策略启动说明"
     $batPath = Join-Path $TargetDir "start_web.bat"
-    $bat = @"
+    $openDefault = "1"
+    if ($NoBrowser) { $openDefault = "0" }
+    elseif ($RegisterTask -or $CreateShortcut) {
+        Write-Log "已启用登录自启；若不想每次登录都弹浏览器，重跑时加 -NoBrowser。" "WARN"
+    }
+    # 单引号 here-string：bat 里的 $p / %WEB_PORT% 必须原样保留，用 @@TOKEN@@ 占位再替换
+    $bat = @'
 @echo off
 chcp 65001 >nul
 setlocal
-title juejintdx readside web
-cd /d "$TargetDir"
-set "TRADER_STATE_DB=$TargetDir\trader_state.db"
-set "WEB_PORT=$Port"
+cd /d "@@TARGET_DIR@@"
+set "TRADER_STATE_DB=@@TARGET_DIR@@\trader_state.db"
+set "WEB_PORT=@@PORT@@"
 set "PYTHONIOENCODING=utf-8"
+rem 自动打开浏览器开关：1=开（默认），0=关；计划任务 / 服务器场景设 0
+if not defined START_OPEN_BROWSER set "START_OPEN_BROWSER=@@OPEN_DEFAULT@@"
+set "WEB_URL=http://127.0.0.1:%WEB_PORT%/"
+
+rem 后台分支：由下面的 start /b 带着 --open-browser 重新进入本脚本，只等端口并开页面
+if /i "%~1"=="--open-browser" goto :open_browser
+
+title juejintdx readside web
 if not exist "%TRADER_STATE_DB%" (
     echo [ERROR] state db not found: %TRADER_STATE_DB%
-    echo Put trader_state.db into $TargetDir, or rerun deploy\windows\install.ps1
+    echo Put trader_state.db into @@TARGET_DIR@@, or rerun deploy\windows\install.ps1
     pause
     exit /b 1
 )
 if not exist ".venv-web\Scripts\python.exe" (
-    echo [ERROR] venv not found: $TargetDir\.venv-web
+    echo [ERROR] venv not found: @@TARGET_DIR@@\.venv-web
     echo Run: py -3 -m venv .venv-web
     echo Then: .venv-web\Scripts\python.exe -m pip install -r requirements-web.txt
     pause
     exit /b 1
 )
 echo [juejintdx] DB   = %TRADER_STATE_DB%
-echo [juejintdx] URL  = http://127.0.0.1:%WEB_PORT%/
+echo [juejintdx] URL  = %WEB_URL%
 echo [juejintdx] Stop with Ctrl+C
+rem 必须开在阻塞的 run_web.py 之前：start /b 起临时子进程等端口，主窗口继续启动服务
+if not "%START_OPEN_BROWSER%"=="1" goto :browser_disabled
+echo [juejintdx] Browser = auto open when port %WEB_PORT% is ready
+start "" /b "%~f0" --open-browser
+goto :browser_ready
+:browser_disabled
+echo [juejintdx] Browser = disabled, START_OPEN_BROWSER=%START_OPEN_BROWSER%
+:browser_ready
 ".venv-web\Scripts\python.exe" "scripts\run_web.py"
 set "RC=%ERRORLEVEL%"
 echo [juejintdx] run_web.py exited: %RC%
 if not "%RC%"=="0" pause
 exit /b %RC%
-"@
+
+:open_browser
+rem 轮询本机端口，最多 30 秒（每 500ms 试一次）；就绪才开浏览器，没起来只提示不死等
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$p=%WEB_PORT%; $t=(Get-Date).AddSeconds(30); while((Get-Date) -lt $t){ try { $c=New-Object System.Net.Sockets.TcpClient; $c.Connect('127.0.0.1',$p); if($c.Connected){ $c.Close(); exit 0 } } catch { } ; Start-Sleep -Milliseconds 500 }; exit 1" 2>nul
+if errorlevel 1 (
+    echo [juejintdx] 30 秒内端口 %WEB_PORT% 未就绪（或 PowerShell 不可用），未自动打开浏览器
+    echo [juejintdx] 服务起来后请手动打开 %WEB_URL%
+) else (
+    start "" "%WEB_URL%"
+    echo [juejintdx] 已自动打开 %WEB_URL%
+)
+exit /b 0
+'@
+    $bat = $bat.Replace("@@TARGET_DIR@@", $TargetDir).Replace("@@PORT@@", "$Port").Replace("@@OPEN_DEFAULT@@", $openDefault)
     Write-IfChanged -Path $batPath -Content $bat
 
     $readmePath = Join-Path $TargetDir "启动策略.txt"
@@ -529,8 +568,10 @@ C 盘旧目录（只读，不迁移、不删除）：
 
 一、启动只读 Web（看持仓 / 盈亏 / 资金曲线）
   1. 双击 $TargetDir\start_web.bat
-  2. 浏览器打开 http://127.0.0.1:$Port/
-  3. 关掉窗口或 Ctrl+C 即停止；它只读数据库，不影响策略
+  2. 端口就绪后脚本会自动打开 http://127.0.0.1:$Port/ ；没打开就手动访问
+  3. 不想自动开浏览器：双击前先执行 set START_OPEN_BROWSER=0，
+     或把 start_web.bat 里那行默认值改成 0（计划任务 / 服务器场景）
+  4. 关掉窗口或 Ctrl+C 即停止；它只读数据库，不影响策略
 
 二、在掘金终端启动策略
   1. 打开掘金量化终端 -> 策略 -> 打开已有策略
@@ -629,7 +670,7 @@ function Write-AcceptanceChecklist {
 function Write-NextSteps {
     Write-Host ""
     Write-Host "下一步（上机操作）：" -ForegroundColor Cyan
-    Write-Host "  1. 双击 $TargetDir\start_web.bat，浏览器打开 http://127.0.0.1:$Port/"
+    Write-Host "  1. 双击 $TargetDir\start_web.bat，端口就绪后自动打开浏览器（要关自动打开用 START_OPEN_BROWSER=0）"
     Write-Host "  2. 掘金终端 -> 策略 -> 打开 $TargetDir\main.py -> 启动"
     Write-Host "  3. 20 秒后确认 $TargetDir\trader_state.db 修改时间在刷新，C 盘旧库已停更"
     Write-Host "  4. C 盘旧目录只读：不写入、不删除、不重命名（回滚见 docs\ops\deploy-v0.1.md 第 10 节）"

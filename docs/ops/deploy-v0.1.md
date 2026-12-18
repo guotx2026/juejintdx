@@ -67,12 +67,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1
 # 离线机器：跳过 pip，只装代码与脚本
 powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1 -SkipWebDeps
 
-# 可选：登录自启（计划任务 / 启动快捷方式）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1 -RegisterTask
-powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1 -CreateShortcut
+# 可选：登录自启（计划任务 / 启动快捷方式）；不想每次登录都弹浏览器就加 -NoBrowser
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1 -RegisterTask -NoBrowser
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1 -CreateShortcut -NoBrowser
 ```
 
-参数：`-SourceZip`、`-FromGit`、`-SkipDbCopy`、`-Force`、`-Port`（默认 8770）、`-TargetDir`（默认 `D:\juejintdx`）、`-SourceDir`（默认 C 盘旧目录，只读）、`-SkipWebDeps`、`-RegisterTask`、`-CreateShortcut`。
+参数：`-SourceZip`、`-FromGit`、`-SkipDbCopy`、`-Force`、`-Port`（默认 8770）、`-NoBrowser`、`-TargetDir`（默认 `D:\juejintdx`）、`-SourceDir`（默认 C 盘旧目录，只读）、`-SkipWebDeps`、`-RegisterTask`、`-CreateShortcut`。
 
 **脚本行为**：
 
@@ -80,7 +80,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1
 2. 复制代码：`main.py`、`state_store.py`、`signals.py`、`tdx_blocks.py`、`pb_compat.py`、`security_names.py`、`pool_ops.py`、`auto_picks.py`、`console.py`、`trade_stats.py`、`scripts/`、`readside/`、`web/`、`vendor/`、`docs/`、`deploy/`、`requirements-web.txt`。
 3. 复制 `trader_state.db` 及存在的 `-wal`/`-shm`：复制前打印源/目标并确认；默认不覆盖 D 盘已有库；复制后执行 `PRAGMA integrity_check`，不通过即停。
 4. 建 `D:\juejintdx\.venv-web` 并 `pip install -r requirements-web.txt`；离线用 `-SkipWebDeps` 跳过。
-5. 生成 `start_web.bat`（设置 `TRADER_STATE_DB`、`WEB_PORT`，调用 `scripts\run_web.py`）和 `启动策略.txt`。
+5. 生成 `start_web.bat`（设置 `TRADER_STATE_DB`、`WEB_PORT`、`START_OPEN_BROWSER`，调用 `scripts\run_web.py`，端口就绪后自动打开浏览器，见 7.2.1）和 `启动策略.txt`。服务器 / 计划任务场景加 `-NoBrowser` 生成「不自动打开」的版本。
 6. 复核 C 盘源码文件指纹未变，打印验收清单与下一步。
 
 **每次重跑都幂等**：目录 / venv 已存在则跳过创建；`start_web.bat` 内容一致则不重写；D 盘已有库默认保留。任一步失败立即停止并打印原因，日志在 `D:\juejintdx\logs\install-*.log`。
@@ -1319,6 +1319,68 @@ cd "$REPO"
 TRADER_STATE_DB="$DB" WEB_PORT=8770 "$WEB_VENV/bin/python" scripts/run_web.py
 ```
 
+### 7.2.1 双击 start_web.bat（端口就绪后自动打开浏览器）
+
+**目的**：日常只看行情时双击即用，不用记命令、不用手敲地址；服务没起来时能看出卡在哪一步。
+
+`install.ps1` 生成的 `start_web.bat` 执行顺序：
+
+1. `set` 好 `TRADER_STATE_DB`、`WEB_PORT`、`PYTHONIOENCODING`，`cd /d` 到 `D:\juejintdx`；
+2. 检查状态库和 `.venv-web\Scripts\python.exe`，缺一个就打印 `[ERROR]` 并 `pause`（窗口不会一闪而过）；
+3. `start "" /b "%~f0" --open-browser` 在**后台**起一个临时子进程：最多轮询本机端口 30 秒（每 500ms 一次），**端口就绪才** `start "" http://127.0.0.1:8770/` 打开浏览器；30 秒没起来只打印提示、不打开，也不死等；
+4. 主窗口前台跑 `scripts\run_web.py`（阻塞）。关窗口或 `Ctrl+C` 即停服务；后台等待子进程最多 30 秒自行退出，不留常驻进程、不需要额外清理。
+
+这套写法解决的是「把开页面写在启动命令后面永远不执行」的问题：`run_web.py` 是前台阻塞的，它后面（以及 `exit /b` 之后）的 `start` / `timeout` 都只在服务退出后才轮得到。
+
+**开关**：`START_OPEN_BROWSER=0` 关闭自动打开（默认 `1`）。
+
+```bat
+rem 方式一：改 start_web.bat 里那行默认值（install.ps1 -NoBrowser 生成的就是 0）
+if not defined START_OPEN_BROWSER set "START_OPEN_BROWSER=0"
+
+rem 方式二：不改文件，启动前设环境变量（同一个窗口内 set，再调用 bat）
+set START_OPEN_BROWSER=0
+D:\juejintdx\start_web.bat
+```
+
+重新部署时直接生成「不自动打开」的版本（服务器 / 计划任务 / 远程桌面）：`install.ps1 -NoBrowser`。
+
+**预期输出**（窗口内）：
+
+```text
+[juejintdx] DB   = D:\juejintdx\trader_state.db
+[juejintdx] URL  = http://127.0.0.1:8770/
+[juejintdx] Stop with Ctrl+C
+[juejintdx] Browser = auto open when port 8770 is ready
+[run_web] 只读服务启动: http://127.0.0.1:8770
+[juejintdx] 已自动打开 http://127.0.0.1:8770/
+INFO:     Uvicorn running on http://127.0.0.1:8770 (Press CTRL+C to quit)
+```
+
+关掉自动打开时，第三行之后的浏览器相关行变成 `[juejintdx] Browser = disabled, START_OPEN_BROWSER=0`，其余不变。
+
+**验证**：
+
+```powershell
+# 1) 端口确实在监听（需要 PowerShell 5.1+ 的 Test-NetConnection）
+Test-NetConnection 127.0.0.1 -Port 8770 | Select-Object TcpTestSucceeded
+# 2) 是我们的服务而不是别的程序
+Invoke-RestMethod http://127.0.0.1:8770/api/healthz | ConvertTo-Json -Compress
+# 3) 关窗口后再查一次，应为 False（服务已随窗口退出）
+Test-NetConnection 127.0.0.1 -Port 8770 | Select-Object TcpTestSucceeded
+```
+
+- 浏览器自动开到 `http://127.0.0.1:8770/` 且页面有数据、`TcpTestSucceeded : True`、`healthz` 返回 `{"ok":true}` → 通过。
+- 只打印 `30 秒内端口 8770 未就绪（或 PowerShell 不可用），未自动打开浏览器` 而没开窗口：看同窗口里 `run_web.py` 的退出原因（端口被占 / 依赖缺失 / 库路径错），按 7.2 的排查修好后重开 bat。
+- 浏览器打开的是别的程序的页面：8770 被占用，`run_web.py` 会直接失败退出；按 7.2 查占用进程，或 `install.ps1 -Port 8771` 重新生成。
+- 想验证开关生效：先 `set START_OPEN_BROWSER=0` 再运行 bat，窗口里应出现 `Browser = disabled`，且不会弹浏览器。
+
+**失败怎么办**：
+
+- 双击后窗口一闪就没：说明卡在库 / venv 检查（这种情况 bat 会 `pause`）；仍闪退就用 `cmd /k D:\juejintdx\start_web.bat` 看完整报错。
+- 中文提示乱码：bat 必须是 UTF-8 **无 BOM**、且开头有 `chcp 65001`；用记事本另存为 UTF-8 时不要选「带 BOM」，或重跑 `install.ps1` 重新生成。
+- 防火墙 / 安全软件拦截 `start` 打开浏览器：手工访问 `http://127.0.0.1:8770/` 即可，bat 的 `start "" URL` 就是调用系统默认浏览器。
+
 ### 7.3 验证 healthz / readyz / 页面 / API
 
 **目的**：确认进程活着、数据库可读、结构已升级、页面和接口正常。
@@ -1524,12 +1586,16 @@ $bat = @"
 @echo off
 set "TRADER_STATE_DB=$DB"
 set "WEB_PORT=8770"
+set "START_OPEN_BROWSER=0"
 cd /d "$REPO"
 "$WEB_VENV\Scripts\python.exe" "scripts\run_web.py"
 "@
 $bat | Set-Content -Path (Join-Path $REPO "start_web.bat") -Encoding ASCII
 Get-Content (Join-Path $REPO "start_web.bat")
 ```
+
+`START_OPEN_BROWSER=0`：计划任务在后台跑，不要弹浏览器。直接用 `install.ps1` 生成时等价写法是
+`install.ps1 -NoBrowser`（见 7.2.1）。
 
 **预期输出**：批处理里能看到正确的库路径、工作目录和 venv Python 路径。
 
