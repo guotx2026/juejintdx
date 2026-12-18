@@ -77,7 +77,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1
 **脚本行为**：
 
 1. 校验目标目录不在 C 盘源目录内；每次写操作前都做只读校验。
-2. 复制代码：`main.py`、`state_store.py`、`signals.py`、`tdx_blocks.py`、`pb_compat.py`、`security_names.py`、`pool_ops.py`、`console.py`、`trade_stats.py`、`scripts/`、`readside/`、`web/`、`vendor/`、`docs/`、`deploy/`、`requirements-web.txt`。
+2. 复制代码：`main.py`、`state_store.py`、`signals.py`、`tdx_blocks.py`、`pb_compat.py`、`security_names.py`、`pool_ops.py`、`auto_picks.py`、`console.py`、`trade_stats.py`、`scripts/`、`readside/`、`web/`、`vendor/`、`docs/`、`deploy/`、`requirements-web.txt`。
 3. 复制 `trader_state.db` 及存在的 `-wal`/`-shm`：复制前打印源/目标并确认；默认不覆盖 D 盘已有库；复制后执行 `PRAGMA integrity_check`，不通过即停。
 4. 建 `D:\juejintdx\.venv-web` 并 `pip install -r requirements-web.txt`；离线用 `-SkipWebDeps` 跳过。
 5. 生成 `start_web.bat`（设置 `TRADER_STATE_DB`、`WEB_PORT`，调用 `scripts\run_web.py`）和 `启动策略.txt`。
@@ -572,7 +572,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File D:\juejintdx\deploy\windows\
 ```powershell
 $required = @(
   "main.py", "state_store.py", "signals.py", "tdx_blocks.py", "pb_compat.py",
-  "requirements-web.txt", "scripts\run_web.py", "readside\webapp.py",
+  "auto_picks.py", "requirements-web.txt", "scripts\run_web.py", "readside\webapp.py",
   "web\static\index.html", "vendor\google\protobuf\__init__.py"
 )
 foreach ($f in $required) {

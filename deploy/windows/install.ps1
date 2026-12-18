@@ -295,7 +295,7 @@ function Install-SourceCode {
     }
     $items = @(
         "main.py", "state_store.py", "signals.py", "tdx_blocks.py", "pb_compat.py",
-        "security_names.py", "pool_ops.py",
+        "security_names.py", "pool_ops.py", "auto_picks.py",
         "console.py", "trade_stats.py", "requirements-web.txt", "README.md",
         "scripts", "readside", "web", "vendor", "docs", "deploy", "tests"
     )
@@ -696,6 +696,7 @@ try {
         "state_store.py",
         "security_names.py",
         "pool_ops.py",
+        "auto_picks.py",
         "scripts\run_web.py",
         "readside\webapp.py",
         "web\static\index.html",
