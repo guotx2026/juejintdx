@@ -14,8 +14,9 @@
 | `security_names.py` | 证券名称缓存协议（策略盘前写 `meta.security_names`，Web 只读） |
 | `pool_ops.py` | 池配置请求协议（`pool_cli` 写 `meta.pool_request`，策略执行） |
 | `scripts/pool_cli.py` | 池配置命令行：`list / add / remove / update`，见部署手册 §13 |
-| `auto_picks.py` | 自动选股（涨停回踩）结果接入：解析原程序报告/历史板块/日志 → `stock_picks`，算前向收益，可选进池 |
-| `scripts/pick_stats.py` | 自动选股结果 CLI：`import / refresh / stats / feed`，见 [接入说明](docs/integration/auto-picks.md) |
+| `auto_picks.py` | 自动选股接入：工作台五级漏斗（HXCB→HLCH→SLCH→GZCH）+ ZTHC 旧链路，写入 `stock_picks`，算前向收益与漏斗转化率 |
+| `scripts/pick_stats.py` | 自动选股 CLI：`import / refresh / stats / feed`，见 [接入说明](docs/integration/auto-picks.md) |
+| `scripts/diagnose_auto_picks.py` | 自动选股只读诊断：ZTHC 未更新、5 分钟/日线数据滞后，见 [接入说明](docs/integration/auto-picks.md) §7 |
 | `signals.py` | 均线类信号纯函数（MA、金叉、死叉、MA30 向上） |
 | `tdx_blocks.py` | 通达信板块文件解析（blocknew 目录下的 .blk → 标的代码） |
 | `token.local.example` | token 配置模板，复制为 `token.local` 后填入 |
