@@ -34,7 +34,10 @@ from .db import ROOT_DIR, default_db_path
 from .webdata import (
     build_events_payload,
     build_equity_payload,
+    build_funnel_payload,
     build_overview,
+    build_pick_stats_payload,
+    build_picks_payload,
     build_positions_payload,
     build_readyz,
     build_snapshot,
@@ -43,7 +46,10 @@ from .webdata import (
     query_view,
     unavailable_equity,
     unavailable_events,
+    unavailable_funnel,
     unavailable_overview,
+    unavailable_pick_stats,
+    unavailable_picks,
     unavailable_positions,
     unavailable_status,
 )
@@ -299,6 +305,49 @@ def create_app(db_path=None, start_broadcaster: bool = True) -> FastAPI:
             unavailable_events,
             since_id,
             limit,
+        )
+
+    # ---- 自动选股（只读；不触发选股、不写库） ----
+
+    @app.get("/api/picks")
+    def api_picks(
+        date: Optional[str] = Query(None),
+        batch: str = Query("funnel"),
+        level: Optional[str] = Query(None),
+    ):
+        return query_view(
+            resolved_db,
+            build_picks_payload,
+            lambda: unavailable_picks(date, batch, level),
+            date,
+            batch,
+            level,
+        )
+
+    @app.get("/api/funnel")
+    def api_funnel(days: str = Query("30")):
+        return query_view(
+            resolved_db,
+            build_funnel_payload,
+            lambda: unavailable_funnel(days),
+            days,
+        )
+
+    @app.get("/api/pick-stats")
+    def api_pick_stats(
+        batch: str = Query("funnel"),
+        group_by: str = Query("level"),
+        date_from: Optional[str] = Query(None, alias="from"),
+        date_to: Optional[str] = Query(None, alias="to"),
+    ):
+        return query_view(
+            resolved_db,
+            build_pick_stats_payload,
+            lambda: unavailable_pick_stats(batch, group_by, date_from, date_to),
+            batch,
+            group_by,
+            date_from,
+            date_to,
         )
 
     # ---- SSE ----

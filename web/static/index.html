@@ -358,6 +358,60 @@
   .event-msg{color:#b9c8dc;line-height:1.55;word-break:break-word}
   .event-msg .recovered{color:var(--dim)}
 
+  /* ---------- 自动选股 ---------- */
+  .pick-notice{margin:0 0 14px;padding:10px 14px;border-radius:10px;font-size:11.5px;line-height:1.6;border:1px solid}
+  .pick-notice.warn{color:#ffd76a;border-color:rgba(240,185,11,.3);background:rgba(240,185,11,.06)}
+  .pick-notice.bad{color:#ff9aa8;border-color:rgba(246,70,93,.32);background:rgba(246,70,93,.07)}
+  .pick-notice.info{color:#9ecbff;border-color:rgba(59,158,255,.28);background:rgba(59,158,255,.06)}
+  .funnel-row{display:grid;grid-template-columns:1fr 30px 1fr 30px 1fr 30px 1fr;align-items:stretch;padding:16px}
+  .funnel-stage{
+    position:relative;padding:14px 15px;border:1px solid var(--line);border-radius:12px;
+    background:linear-gradient(180deg,var(--panel-2),rgba(17,24,34,.9));overflow:hidden
+  }
+  .funnel-stage::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--line-strong)}
+  .funnel-stage.lv-candidate::before{background:var(--info)}
+  .funnel-stage.lv-pullback::before{background:var(--warn)}
+  .funnel-stage.lv-shrink::before{background:var(--ok)}
+  .funnel-stage.lv-focus::before{background:var(--up)}
+  .fs-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .fs-name{font-size:12px;font-weight:700;color:var(--text)}
+  .fs-file{font-family:var(--mono);font-size:9.5px;color:var(--dim);border:1px solid var(--line);padding:1px 6px;border-radius:5px}
+  .fs-count{font-size:30px;font-weight:800;letter-spacing:-1px;line-height:1.15;margin-top:6px}
+  .fs-count.zero{color:var(--muted)}
+  .fs-rate{font-size:10.5px;color:var(--muted);margin-top:3px;white-space:nowrap}
+  .fs-rate b{color:#cfe4ff;font-weight:600;font-family:var(--mono)}
+  .fs-extra{font-size:10px;color:var(--dim);margin-top:2px;white-space:nowrap}
+  .fs-extra b{color:#ffd76a;font-weight:600;font-family:var(--mono)}
+  .funnel-arrow{display:grid;place-items:center;color:var(--line-strong);font-size:19px;font-weight:700}
+  .board-list{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .board-label{color:var(--dim);font-size:10.5px;white-space:nowrap}
+  .board-chip{font-size:10px;padding:2px 7px;border-radius:5px;border:1px solid rgba(240,185,11,.28);background:rgba(240,185,11,.06);color:#ffd76a;white-space:nowrap}
+  .picks-table{min-width:760px}
+  .picks-table th.l,.picks-table td.l{text-align:left}
+  .picks-table td{padding:9px 12px}
+  .level-badge{display:inline-flex;align-items:center;font-size:10px;font-weight:700;padding:2px 7px;border-radius:5px;border:1px solid}
+  .level-badge.lv-candidate{color:#9ecbff;border-color:rgba(59,158,255,.32);background:rgba(59,158,255,.08)}
+  .level-badge.lv-pullback{color:#ffd76a;border-color:rgba(240,185,11,.32);background:rgba(240,185,11,.08)}
+  .level-badge.lv-shrink{color:#8cf5dd;border-color:rgba(45,212,191,.32);background:rgba(45,212,191,.08)}
+  .level-badge.lv-focus{color:#ff9aa8;border-color:rgba(246,70,93,.32);background:rgba(246,70,93,.08)}
+  .level-badge.lv-none{color:var(--muted);border-color:var(--line-strong);background:rgba(132,148,170,.06)}
+  .stats-table{min-width:900px}
+  .stats-table th:first-child,.stats-table td:first-child{text-align:left;min-width:150px}
+  .stats-table td{font-family:var(--mono);font-size:11px}
+  .stats-table td.group-cell{font-family:var(--sans);font-size:11.5px}
+  .table-scroll{overflow:auto;max-height:360px}
+  .pick-chart-wrap{position:relative;padding:8px 12px 0}
+  #pickTrendChart{display:block;width:100%;height:260px}
+  .pick-chart-empty{
+    position:absolute;inset:0;display:grid;place-items:center;color:var(--dim);font-size:12px;
+    background:radial-gradient(420px 160px at 50% 45%,rgba(132,148,170,.06),transparent 72%)
+  }
+  .pick-chart-empty.hidden{display:none}
+  .legend-dot{width:8px;height:8px;border-radius:50%}
+  .legend-dot.h1{background:#f0b90b}.legend-dot.h3{background:#3b9eff}
+  .legend-dot.h5{background:#2dd4bf}.legend-dot.h10{background:#f6465d}
+  .stats-note{font-size:10.5px;color:var(--dim)}
+
   /* ---------- 全局告警 ---------- */
   .alert-banner{
     display:none;align-items:flex-start;gap:12px;margin:14px 22px 0;padding:12px 16px;
@@ -383,6 +437,8 @@
     .kpi-grid-5{grid-template-columns:repeat(5,1fr)}
     .status-hero{grid-template-columns:1fr}
     .meta-grid{grid-template-columns:repeat(4,1fr)}
+    .funnel-row{grid-template-columns:1fr 22px 1fr 22px 1fr 22px 1fr}
+    .fs-count{font-size:26px}
   }
   @media (max-width:1024px){
     .topbar{flex-wrap:wrap;height:auto;padding:10px 16px;gap:10px}
@@ -397,6 +453,8 @@
     .status-grid{grid-template-columns:1fr}
     .section-head{flex-direction:column;align-items:flex-start;gap:6px}
     .section-head-right{text-align:left}
+    .funnel-row{grid-template-columns:1fr;gap:8px}
+    .funnel-arrow{transform:rotate(90deg);height:18px}
   }
   @media (max-width:640px){
     .brand-title{font-size:13px}
@@ -439,6 +497,7 @@
       <button class="tab-btn active" data-tab="positions" role="tab" aria-selected="true"><span class="tab-dot"></span>持仓监控</button>
       <button class="tab-btn" data-tab="equity" role="tab" aria-selected="false"><span class="tab-dot"></span>资金曲线</button>
       <button class="tab-btn" data-tab="status" role="tab" aria-selected="false"><span class="tab-dot"></span>策略状态</button>
+      <button class="tab-btn" data-tab="picks" role="tab" aria-selected="false"><span class="tab-dot"></span>选股</button>
     </nav>
     <div class="top-actions">
       <div class="status-pill ok" id="topStatus"><i></i><span id="topStatusText">连接中</span></div>
@@ -750,6 +809,142 @@
         </div>
       </div>
     </section>
+
+    <!-- ================= 场景 D：自动选股（只读） ================= -->
+    <section class="tab-panel" id="tab-picks" role="tabpanel">
+      <div class="section-head">
+        <div>
+          <div class="section-title"><span class="bar"></span>自动选股</div>
+          <div class="section-sub">只读展示 stock_picks / funnel_snapshots / board_snapshots / pick_params · 不触发选股、不写库</div>
+        </div>
+        <div class="section-head-right">
+          <div class="pick-toolbar" style="justify-content:flex-end">
+            <div class="chip-group" id="pickBatchChips">
+              <button class="chip active" data-batch="funnel">funnel</button>
+              <button class="chip" data-batch="zthc">zthc</button>
+              <button class="chip" data-batch="intraday">intraday</button>
+            </div>
+            <button class="ghost-btn" id="pickRefresh">刷新</button>
+          </div>
+          <div style="margin-top:5px">数据截止 <span class="num" id="pickDataDate">—</span> · 批次 <span id="pickBatchLabel">funnel</span></div>
+        </div>
+      </div>
+
+      <div class="pick-notice hidden" id="pickNotice"></div>
+
+      <div class="panel" style="margin-bottom:14px" id="funnelPanel">
+        <div class="panel-head">
+          <div class="panel-title">五级漏斗 <small>funnel 批次累计口径 · 候选 → 回落 → 缩量 → 关注</small></div>
+          <div class="dim" style="font-size:11px" id="funnelWindow">—</div>
+        </div>
+        <div class="funnel-row" id="funnelRow">
+          <div class="funnel-stage lv-candidate">
+            <div class="fs-top"><span class="fs-name">候选</span><span class="fs-file">HXCB</span></div>
+            <div class="fs-count num" id="funnelCountCandidate">—</div>
+            <div class="fs-rate">漏斗入口</div>
+          </div>
+          <div class="funnel-arrow">→</div>
+          <div class="funnel-stage lv-pullback">
+            <div class="fs-top"><span class="fs-name">回落</span><span class="fs-file">HLCH</span></div>
+            <div class="fs-count num" id="funnelCountPullback">—</div>
+            <div class="fs-rate">候选→回落 <b id="funnelRatePullback">—</b></div>
+          </div>
+          <div class="funnel-arrow">→</div>
+          <div class="funnel-stage lv-shrink">
+            <div class="fs-top"><span class="fs-name">缩量</span><span class="fs-file">SLCH</span></div>
+            <div class="fs-count num" id="funnelCountShrink">—</div>
+            <div class="fs-rate">回落→缩量 <b id="funnelRateShrink">—</b></div>
+          </div>
+          <div class="funnel-arrow">→</div>
+          <div class="funnel-stage lv-focus">
+            <div class="fs-top"><span class="fs-name">关注</span><span class="fs-file">GZCH</span></div>
+            <div class="fs-count num" id="funnelCountFocus">—</div>
+            <div class="fs-rate">缩量→关注 <b id="funnelRateFocus">—</b></div>
+            <div class="fs-extra">候选→关注 <b id="funnelRateOverall">—</b></div>
+          </div>
+        </div>
+        <div class="panel-foot" style="align-items:flex-start">
+          <span class="board-list" id="funnelBoards"><span class="board-label">热门板块 RMBK</span> —</span>
+          <span id="funnelParams">参数 —</span>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-bottom:14px">
+        <div class="panel-head">
+          <div class="panel-title">当日入选 <small id="pickDayLabel">—</small></div>
+          <div class="dim" style="font-size:11px" id="pickDayMeta">—</div>
+        </div>
+        <div class="table-wrap" style="max-height:360px;min-height:0">
+          <table class="pool-table picks-table">
+            <thead>
+              <tr>
+                <th class="l">代码</th>
+                <th class="l">名称</th>
+                <th>层级</th>
+                <th>入选价</th>
+                <th>现价</th>
+                <th>涨跌幅</th>
+                <th>距入选天数</th>
+              </tr>
+            </thead>
+            <tbody id="pickRows"></tbody>
+          </table>
+          <div class="empty-state hidden" id="pickEmpty">
+            <div class="big" id="pickEmptyTitle">当日暂无入选</div>
+            <div id="pickEmptyDesc">只读服务未返回该批次的选股记录。</div>
+          </div>
+        </div>
+        <div class="panel-foot">
+          <span id="pickFootLeft">—</span>
+          <span>现价取自策略持仓快照，未持仓显示“—” · 只读，不触发选股</span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">历史统计 <small>与 pick_stats.py 同口径 · 1/3/5/10 日</small></div>
+          <div class="pick-toolbar">
+            <div class="chip-group" id="pickGroupChips">
+              <button class="chip" data-group="level">按层级</button>
+              <button class="chip active" data-group="month">按月份</button>
+            </div>
+            <div class="chip-group" id="pickHorizonChips">
+              <button class="chip active" data-horizon="1">1日</button>
+              <button class="chip" data-horizon="3">3日</button>
+              <button class="chip" data-horizon="5">5日</button>
+              <button class="chip" data-horizon="10">10日</button>
+            </div>
+          </div>
+        </div>
+        <div class="pick-chart-wrap">
+          <svg id="pickTrendChart" viewBox="0 0 1100 260" preserveAspectRatio="none" role="img" aria-label="历史平均收益趋势"></svg>
+          <div class="pick-chart-empty" id="pickTrendEmpty">样本不足，继续积累</div>
+        </div>
+        <div class="chart-legend">
+          <span class="legend-item"><span class="legend-dot h1"></span>1 日</span>
+          <span class="legend-item"><span class="legend-dot h3"></span>3 日</span>
+          <span class="legend-item"><span class="legend-dot h5"></span>5 日</span>
+          <span class="legend-item"><span class="legend-dot h10"></span>10 日</span>
+          <span class="legend-item" style="margin-left:auto">平均区间收益 · 单位 %</span>
+        </div>
+        <div class="table-scroll">
+          <table class="pool-table stats-table">
+            <thead>
+              <tr><th>分组</th><th>样本</th><th>1日</th><th>3日</th><th>5日</th><th>10日</th><th>胜率</th><th>命中率</th><th>最大回撤</th></tr>
+            </thead>
+            <tbody id="pickStatsRows"></tbody>
+          </table>
+          <div class="empty-state hidden" id="pickStatsEmpty">
+            <div class="big" id="pickStatsEmptyTitle">样本不足，继续积累</div>
+            <div id="pickStatsEmptyDesc">前向收益样本少于阈值时不计算均值，避免噪音。</div>
+          </div>
+        </div>
+        <div class="panel-foot">
+          <span id="pickStatsFootLeft">—</span>
+          <span>收益口径：入选价 → 第 N 个交易日收盘 · 样本 &lt; 5 不计均值 · 命中阈值 2%</span>
+        </div>
+      </div>
+    </section>
   </main>
 
   <footer>
@@ -861,6 +1056,7 @@ const state = {
   statusTimer: null,
   eventsTimer: null,
   equityTimer: null,
+  picksTimer: null,
   watchdogTimer: null,
   retryTimer: null,
   poolFilter: "all",
@@ -871,7 +1067,18 @@ const state = {
   sortDir: "desc",
   selectedSymbol: null,
   eventLevel: "ALL",
-  prevPrices: {}
+  prevPrices: {},
+  picks: null,
+  picksAt: 0,
+  picksError: "",
+  funnel: null,
+  funnelAt: 0,
+  pickStats: null,
+  pickStatsAt: 0,
+  pickBatch: "funnel",
+  pickGroup: "month",
+  pickHorizon: "1",
+  pickToken: 0
 };
 
 /* ---------- 基础格式化 ---------- */
@@ -1434,6 +1641,52 @@ async function loadEvents() {
   try { applyEvents(await apiGet("/api/events?since_id=" + encodeURIComponent(state.eventMaxId))); }
   catch (err) { markServiceDown(err.message); }
 }
+function applyPicks(body) {
+  const p = unwrap(body);
+  state.picks = p || null;
+  state.picksAt = Date.now();
+  state.picksError = p && p.degraded === "db_unavailable" ? (p.message || "选股数据不可读") : "";
+}
+function applyFunnel(body) {
+  state.funnel = unwrap(body) || null;
+  state.funnelAt = Date.now();
+}
+function applyPickStats(body) {
+  state.pickStats = unwrap(body) || null;
+  state.pickStatsAt = Date.now();
+}
+async function loadPicks(token) {
+  try {
+    const body = await apiGet("/api/picks?batch=" + encodeURIComponent(state.pickBatch));
+    if (token === state.pickToken) applyPicks(body);
+  } catch (err) {
+    if (token === state.pickToken) { state.picksError = err.message; markServiceDown(err.message); }
+  }
+}
+async function loadFunnel(token) {
+  try {
+    const body = await apiGet("/api/funnel?days=30");
+    if (token === state.pickToken) applyFunnel(body);
+  } catch (err) {
+    if (token === state.pickToken) markServiceDown(err.message);
+  }
+}
+async function loadPickStats(token) {
+  try {
+    const body = await apiGet(
+      "/api/pick-stats?batch=" + encodeURIComponent(state.pickBatch) +
+      "&group_by=" + encodeURIComponent(state.pickGroup)
+    );
+    if (token === state.pickToken) applyPickStats(body);
+  } catch (err) {
+    if (token === state.pickToken) markServiceDown(err.message);
+  }
+}
+async function loadPicksTab() {
+  const token = ++state.pickToken;
+  await Promise.allSettled([loadPicks(token), loadFunnel(token), loadPickStats(token)]);
+  if (token === state.pickToken) renderPicksPage();
+}
 async function pollOverviewPositions() {
   await Promise.allSettled([loadOverview(), loadPositions()]);
 }
@@ -1751,6 +2004,120 @@ function mockEventsBody(sinceId) {
   const filtered = rows.filter(function (r) { return r.id > (sinceId || 0); });
   return { status: "ok", rows: filtered, next_since_id: rows.reduce(function (m, r) { return Math.max(m, r.id); }, 0) };
 }
+function mockPicksBody(batch, level) {
+  const today = fmtDateOnly(new Date());
+  const base = [
+    { code: "600519", symbol: "SHSE.600519", name: "贵州茅台", level: "focus", rank: 3, entry: 1680.0, price: 1712.5, days: 2 },
+    { code: "300750", symbol: "SZSE.300750", name: "宁德时代", level: "shrink", rank: 2, entry: 182.4, price: 176.4, days: 3 },
+    { code: "002594", symbol: "SZSE.002594", name: "比亚迪", level: "pullback", rank: 1, entry: 245.6, price: 251.8, days: 1 },
+    { code: "601318", symbol: "SHSE.601318", name: "中国平安", level: "candidate", rank: 0, entry: 48.2, price: 49.36, days: 0 },
+    { code: "688981", symbol: null, name: null, level: "candidate", rank: 0, entry: 58.3, price: null, days: 0 }
+  ];
+  const rank = level ? { candidate: 0, pullback: 1, shrink: 2, focus: 3 }[level] : null;
+  const rows = base.filter(function (row) { return rank === null || row.rank >= rank; }).map(function (row) {
+    const isFunnel = batch === "funnel";
+    const chg = row.price === null ? null : (row.price / row.entry - 1);
+    return {
+      symbol: row.symbol, code: row.code, name: row.name,
+      name_display: row.name || (row.code + "（未同步）"),
+      level: isFunnel ? row.level : null,
+      level_rank: isFunnel ? row.rank : null,
+      level_label: isFunnel ? pickLevelShort(row.level) : "—",
+      entry_price: row.entry, price: row.price, change_pct: chg,
+      batch: batch, pick_date: today, days_since: row.days,
+      source: "blocknew_blk", time: nowText()
+    };
+  });
+  const counts = { candidate: 0, pullback: 0, shrink: 0, focus: 0 };
+  rows.forEach(function (row) { if (row.level && counts[row.level] !== undefined) counts[row.level] += 1; });
+  return {
+    date: today, batch: batch, level: level || null, status: "ok", message: "",
+    count: rows.length, levels: counts, picks: rows, latest_date: today,
+    data_ts: nowText(), degraded: ""
+  };
+}
+function mockFunnelBody(days) {
+  const total = Math.max(5, Math.min(30, intVal(days) || 30));
+  const daily = [];
+  const today = new Date();
+  for (let i = total - 1; i >= 0; i--) {
+    const day = new Date(today.getTime() - i * 86400000);
+    const candidate = 8 + (i % 5);
+    const pullback = Math.round(candidate * 0.62);
+    const shrink = Math.round(pullback * 0.48);
+    const focus = i === 0 ? 0 : Math.round(shrink * 0.4);
+    daily.push({
+      date: fmtDateOnly(day), candidate: candidate, pullback: pullback, shrink: shrink, focus: focus,
+      conversion: {
+        candidate_to_pullback_pct: candidate ? Math.round(pullback / candidate * 1000) / 10 : null,
+        pullback_to_shrink_pct: pullback ? Math.round(shrink / pullback * 1000) / 10 : null,
+        shrink_to_focus_pct: shrink ? Math.round(focus / shrink * 1000) / 10 : null,
+        candidate_to_focus_pct: candidate ? Math.round(focus / candidate * 1000) / 10 : null
+      }
+    });
+  }
+  const sums = { candidate: 0, pullback: 0, shrink: 0, focus: 0 };
+  daily.forEach(function (row) { sums.candidate += row.candidate; sums.pullback += row.pullback; sums.shrink += row.shrink; sums.focus += row.focus; });
+  return {
+    days: total, status: "ok", message: "",
+    window_start: daily[0].date, window_end: daily[daily.length - 1].date,
+    latest_date: daily[daily.length - 1].date,
+    active_days: daily.length, counts: sums,
+    conversion: {
+      candidate_to_pullback_pct: Math.round(sums.pullback / sums.candidate * 1000) / 10,
+      pullback_to_shrink_pct: Math.round(sums.shrink / sums.pullback * 1000) / 10,
+      shrink_to_focus_pct: Math.round(sums.focus / sums.shrink * 1000) / 10,
+      candidate_to_focus_pct: Math.round(sums.focus / sums.candidate * 1000) / 10
+    },
+    conversion_status: "ok", latest: daily[daily.length - 1], daily: daily,
+    boards: [
+      { code: "881007", name: "半导体", name_display: "半导体", date: daily[daily.length - 1].date, source: "RMBK" },
+      { code: "881008", name: "人工智能", name_display: "人工智能", date: daily[daily.length - 1].date, source: "RMBK" }
+    ],
+    boards_status: "ok", boards_date: daily[daily.length - 1].date,
+    params: { win: 5, vol_avg: 0.85, board_filter: 1, top_n: 5 },
+    params_status: "ok", params_date: daily[daily.length - 1].date,
+    data_ts: nowText(), degraded: ""
+  };
+}
+function mockPickStatsBody(batch, groupBy) {
+  const horizonKeys = ["1", "3", "5", "10"];
+  function summary(horizon, offset) {
+    const base = Number(horizon) * 0.55 + offset;
+    return {
+      status: "ok", n: 8,
+      avg_return_pct: Math.round(base * 10) / 10,
+      median_return_pct: Math.round(base * 9) / 10,
+      win_rate_pct: 50 + Math.round(base * 4),
+      hit_rate_pct: 45 + Math.round(base * 5),
+      avg_max_gain_pct: Math.round((base + 1.2) * 10) / 10,
+      avg_max_drawdown_pct: Math.round((-1.1 - Math.abs(offset) * 0.4) * 10) / 10,
+      avg_peak_drawdown_pct: Math.round((-1.6 - Math.abs(offset) * 0.5) * 10) / 10,
+      best_return_pct: Math.round((base + 4) * 10) / 10,
+      worst_return_pct: Math.round((-3 - offset) * 10) / 10
+    };
+  }
+  const definitions = groupBy === "month"
+    ? [["2026-10", "2026-10", -0.4], ["2026-11", "2026-11", 0], ["2026-12", "2026-12", 0.6]]
+    : [["candidate", "候选池(HXCB)", -0.3], ["pullback", "回落池(HLCH)", 0.1], ["shrink", "缩量池(SLCH)", 0.5], ["focus", "关注池(GZCH)", 1.1]];
+  const groups = definitions.map(function (item) {
+    const horizons = {};
+    horizonKeys.forEach(function (horizon) { horizons[horizon] = summary(horizon, item[2]); });
+    return { key: item[0], label: item[1], n_picks: 8, horizons: horizons };
+  });
+  const overall = {};
+  horizonKeys.forEach(function (horizon) { overall[horizon] = summary(horizon, 0.2); });
+  return {
+    batch: batch, group_by: groupBy, from: null, to: null, status: "ok", reason: "",
+    min_samples: 5, target_pct: 2.0, horizons: overall, groups: groups,
+    catalog: {
+      total_picks: 24, by_batch: { funnel: 24 }, by_level: { focus: 8 },
+      by_source: { blocknew_blk: 24 }, first_date: "2026-10-08",
+      last_date: "2026-12-18", with_entry_price: 24
+    },
+    data_ts: nowText(), degraded: ""
+  };
+}
 function mockGet(path) {
   const u = new URL(path, "http://mock.local");
   if (u.pathname === "/api/overview") return mockOverviewBody();
@@ -1758,6 +2125,9 @@ function mockGet(path) {
   if (u.pathname === "/api/equity") return mockEquityBody(u.searchParams.get("days"));
   if (u.pathname === "/api/status") return mockStatusBody();
   if (u.pathname === "/api/events") return mockEventsBody(intVal(u.searchParams.get("since_id")) || 0);
+  if (u.pathname === "/api/picks") return mockPicksBody(u.searchParams.get("batch") || "funnel", u.searchParams.get("level"));
+  if (u.pathname === "/api/funnel") return mockFunnelBody(u.searchParams.get("days"));
+  if (u.pathname === "/api/pick-stats") return mockPickStatsBody(u.searchParams.get("batch") || "funnel", u.searchParams.get("group_by") || "level");
   return { status: "not_reported", message: "mock 未实现该接口" };
 }
 function setupMockSse() {
@@ -2864,6 +3234,308 @@ function renderEvents() {
 }
 
 /* ============================================================
+   渲染：自动选股（只读）
+   ============================================================ */
+function fmtPointPct(v, signed) {
+  const n = num(v);
+  if (n === null) return "—";
+  return (signed !== false && n > 0 ? "+" : "") + n.toFixed(1) + "%";
+}
+function fmtRate(v) {
+  const n = num(v);
+  return n === null ? "—" : n.toFixed(1) + "%";
+}
+function pickLevelShort(level) {
+  return { candidate: "候选", pullback: "回落", shrink: "缩量", focus: "关注" }[level] || "—";
+}
+function pickNumberText(v) {
+  const n = num(v);
+  if (n === null) return "—";
+  return n.toLocaleString("zh-CN", { maximumFractionDigits: 3 });
+}
+function setPickNotice(message, level) {
+  const el = $("#pickNotice");
+  if (!message) { el.classList.add("hidden"); el.textContent = ""; return; }
+  el.className = "pick-notice " + (level || "warn");
+  el.textContent = message;
+}
+function renderPickHeader() {
+  const p = state.picks;
+  const f = state.funnel;
+  $("#pickBatchLabel").textContent = state.pickBatch;
+  const dateText = (p && (p.date || p.latest_date)) || (f && f.latest_date) || "—";
+  const ts = (p && p.data_ts) || (f && f.data_ts) || "";
+  const tsText = ts ? timeOnly(ts) : "";
+  $("#pickDataDate").textContent = dateText + (tsText && tsText !== "—" ? " " + tsText : "");
+  $("#pickDayLabel").textContent = p && p.date ? "· " + p.date : "· —";
+  $("#pickDayMeta").textContent = p
+    ? "批次 " + state.pickBatch + " · " + (p.count || 0) + " 只 · 数据时间 " + (p.data_ts || "—")
+    : "—";
+}
+function renderPickNotice() {
+  const p = state.picks;
+  const f = state.funnel;
+  const s = state.pickStats;
+  if (state.picksError) { setPickNotice(state.picksError, "bad"); return; }
+  if (p && (p.degraded === "db_unavailable" || p.status === "unavailable")) {
+    setPickNotice(p.message || "选股数据不可读", "bad");
+    return;
+  }
+  const messages = [];
+  if (p && p.degraded === "schema_not_upgraded") messages.push(p.message || "stock_picks 未升级");
+  if (f && f.degraded === "schema_not_upgraded") messages.push(f.message || "funnel_snapshots 未升级");
+  if (s && s.degraded === "schema_not_upgraded") messages.push(s.reason || "stock_pick_receipts 未升级");
+  setPickNotice(messages.join("；"), "warn");
+}
+function renderFunnel() {
+  const f = state.funnel;
+  const latest = f && f.latest ? f.latest : null;
+  const counts = latest || (f && f.counts ? f.counts : null);
+  const conversion = (latest && latest.conversion) || (f && f.conversion) || {};
+  const pairs = [
+    ["#funnelCountCandidate", "candidate"],
+    ["#funnelCountPullback", "pullback"],
+    ["#funnelCountShrink", "shrink"],
+    ["#funnelCountFocus", "focus"]
+  ];
+  pairs.forEach(function (pair) {
+    const el = $(pair[0]);
+    const value = counts ? num(counts[pair[1]]) : null;
+    el.textContent = value === null ? "—" : String(value);
+    el.classList.toggle("zero", value === 0);
+  });
+  $("#funnelRatePullback").textContent = fmtRate(conversion.candidate_to_pullback_pct);
+  $("#funnelRateShrink").textContent = fmtRate(conversion.pullback_to_shrink_pct);
+  $("#funnelRateFocus").textContent = fmtRate(conversion.shrink_to_focus_pct);
+  $("#funnelRateOverall").textContent = fmtRate(conversion.candidate_to_focus_pct);
+  let windowText = "—";
+  if (f) {
+    if (f.latest && f.latest.date) {
+      windowText = "最新快照 " + f.latest.date + " · 近 " + f.days + " 天 · " +
+        (f.active_days || 0) + " 个有候选交易日";
+    } else if (f.window_start && f.window_end) {
+      windowText = "最近 " + f.days + " 天 · " + f.window_start + " → " + f.window_end;
+    } else if (f.message) {
+      windowText = f.message;
+    }
+    if (f.status === "insufficient_data") windowText += " · 样本不足，继续积累";
+  }
+  $("#funnelWindow").textContent = windowText;
+
+  const boardHost = $("#funnelBoards");
+  if (!f || f.boards_status === "not_upgraded") {
+    boardHost.innerHTML = '<span class="board-label">热门板块 RMBK</span><span class="board-chip">board_snapshots 未升级</span>';
+  } else if (!f.boards || !f.boards.length) {
+    boardHost.innerHTML = '<span class="board-label">热门板块 RMBK</span><span class="dim" style="font-size:10.5px">暂无记录</span>';
+  } else {
+    boardHost.innerHTML = '<span class="board-label">热门板块 RMBK</span>' + f.boards.map(function (board) {
+      return '<span class="board-chip">' + esc(board.name_display || board.code) + "</span>";
+    }).join("");
+  }
+
+  const paramHost = $("#funnelParams");
+  if (!f || f.params_status === "not_upgraded") {
+    paramHost.textContent = "参数：pick_params 未升级";
+  } else {
+    const keys = Object.keys(f.params || {}).sort();
+    paramHost.textContent = keys.length
+      ? "参数 " + keys.slice(0, 6).map(function (key) { return key + " " + pickNumberText(f.params[key]); }).join(" · ")
+      : "参数：暂无记录";
+  }
+}
+function renderPicksTable() {
+  const p = state.picks;
+  const tbody = $("#pickRows");
+  const empty = $("#pickEmpty");
+  const title = $("#pickEmptyTitle");
+  const desc = $("#pickEmptyDesc");
+  tbody.innerHTML = "";
+  const rows = (p && Array.isArray(p.picks)) ? p.picks : [];
+  if (!p || p.status === "unavailable" || p.degraded === "db_unavailable") {
+    title.textContent = "选股数据不可读";
+    desc.textContent = state.picksError || "只读服务暂时无法读取状态库。";
+    empty.classList.remove("hidden");
+    $("#pickFootLeft").textContent = "—";
+    return;
+  }
+  if (p.status === "not_upgraded") {
+    title.textContent = "选股数据层未升级";
+    desc.textContent = p.message || "缺少 stock_picks 表或字段，等待选股程序首次导入。";
+    empty.classList.remove("hidden");
+    $("#pickFootLeft").textContent = "数据层未升级";
+    return;
+  }
+  if (!rows.length) {
+    title.textContent = "当日暂无入选";
+    desc.textContent = "所选批次在该交易日没有记录；选股程序未运行或尚未导入。";
+    empty.classList.remove("hidden");
+    $("#pickFootLeft").textContent = "批次 " + state.pickBatch + " · 0 只 · 数据截止 " + ((p && (p.date || p.latest_date)) || "—");
+    return;
+  }
+  empty.classList.add("hidden");
+  tbody.innerHTML = rows.map(function (row) {
+    const level = row.level || "";
+    const levelClass = level ? "lv-" + esc(level) : "lv-none";
+    const chg = num(row.change_pct);
+    const chgClass = chg === null ? "muted" : (chg > 0 ? "up" : (chg < 0 ? "down" : "muted"));
+    const days = row.days_since === null || row.days_since === undefined ? "—" : row.days_since + " 天";
+    return "<tr>" +
+      '<td class="l"><span class="code-cell">' + esc(row.code || "—") + "</span></td>" +
+      '<td class="l"><span class="name-cell">' + esc(row.name_display || row.name || "—") + "</span></td>" +
+      '<td><span class="level-badge ' + levelClass + '">' + esc(pickLevelShort(level)) + "</span></td>" +
+      '<td class="num">' + fmtPrice(row.entry_price) + "</td>" +
+      '<td class="num">' + (row.price === null || row.price === undefined ? "—" : fmtPrice(row.price)) + "</td>" +
+      '<td class="num ' + chgClass + '">' + (chg === null ? "—" : fmtPct(chg)) + "</td>" +
+      '<td class="num">' + esc(days) + "</td>" +
+      "</tr>";
+  }).join("");
+  $("#pickFootLeft").textContent = "共 " + rows.length + " 只 · 批次 " + state.pickBatch +
+    " · 数据截止 " + ((p.date || p.latest_date) || "—") + (p.data_ts ? " " + timeOnly(p.data_ts) : "");
+}
+function renderPickTrend() {
+  const svg = $("#pickTrendChart");
+  const empty = $("#pickTrendEmpty");
+  const s = state.pickStats;
+  const groups = (s && Array.isArray(s.groups)) ? s.groups : [];
+  const horizons = ["1", "3", "5", "10"];
+  const colors = { 1: "#f0b90b", 3: "#3b9eff", 5: "#2dd4bf", 10: "#f6465d" };
+  const series = horizons.map(function (horizon) {
+    const points = [];
+    groups.forEach(function (group, index) {
+      const summary = (group.horizons || {})[horizon];
+      const value = summary && summary.status === "ok" ? num(summary.avg_return_pct) : null;
+      if (value !== null) points.push({ index: index, value: value });
+    });
+    return { horizon: horizon, points: points };
+  });
+  const usable = series.filter(function (item) { return item.points.length >= 2; });
+  if (!s || s.status === "not_upgraded" || s.status === "unavailable" || !usable.length) {
+    svg.innerHTML = "";
+    empty.textContent = !s ? "加载中…" : (s.status === "not_upgraded" ? "数据层未升级，暂无趋势" : "样本不足，继续积累");
+    empty.classList.remove("hidden");
+    return;
+  }
+  empty.classList.add("hidden");
+  const W = 1100, H = 260;
+  const pad = { l: 54, r: 18, t: 16, b: 34 };
+  const plotW = W - pad.l - pad.r;
+  const plotH = H - pad.t - pad.b;
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+  svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+  let minValue = 0, maxValue = 0;
+  usable.forEach(function (item) {
+    item.points.forEach(function (point) {
+      minValue = Math.min(minValue, point.value);
+      maxValue = Math.max(maxValue, point.value);
+    });
+  });
+  if (maxValue - minValue < 0.2) { maxValue += 0.5; minValue -= 0.5; }
+  const span = maxValue - minValue;
+  if (span <= 0) { maxValue = 1; minValue = -1; }
+  const xAt = function (index) {
+    if (groups.length <= 1) return pad.l + plotW / 2;
+    return pad.l + plotW * index / (groups.length - 1);
+  };
+  const yAt = function (value) {
+    return pad.t + plotH * (1 - (value - minValue) / (maxValue - minValue || 1));
+  };
+  let parts = [];
+  for (let step = 0; step <= 4; step++) {
+    const value = minValue + (maxValue - minValue) * step / 4;
+    const y = yAt(value);
+    parts.push('<line x1="' + pad.l + '" y1="' + y.toFixed(1) + '" x2="' + (W - pad.r) +
+      '" y2="' + y.toFixed(1) + '" stroke="#1e2a3a" stroke-width="1"/>');
+    parts.push('<text x="' + (pad.l - 8) + '" y="' + (y + 3).toFixed(1) +
+      '" fill="#5b6b80" font-size="10" text-anchor="end">' + value.toFixed(1) + "%</text>");
+  }
+  const labelStep = Math.max(1, Math.ceil(groups.length / 8));
+  groups.forEach(function (group, index) {
+    if (index % labelStep !== 0 && index !== groups.length - 1) return;
+    parts.push('<text x="' + xAt(index).toFixed(1) + '" y="' + (H - 10) +
+      '" fill="#5b6b80" font-size="10" text-anchor="middle">' + esc(group.key || "") + "</text>");
+  });
+  usable.forEach(function (item) {
+    const color = colors[item.horizon] || "#8494aa";
+    const points = item.points.map(function (point) {
+      return xAt(point.index).toFixed(1) + "," + yAt(point.value).toFixed(1);
+    }).join(" ");
+    parts.push('<polyline points="' + points + '" fill="none" stroke="' + color +
+      '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>');
+    if (item.points.length <= 24) {
+      item.points.forEach(function (point) {
+        parts.push('<circle cx="' + xAt(point.index).toFixed(1) + '" cy="' + yAt(point.value).toFixed(1) +
+          '" r="3" fill="' + color + '"/>');
+      });
+    }
+  });
+  svg.innerHTML = parts.join("");
+}
+function renderPickStats() {
+  const s = state.pickStats;
+  const tbody = $("#pickStatsRows");
+  const empty = $("#pickStatsEmpty");
+  const title = $("#pickStatsEmptyTitle");
+  const desc = $("#pickStatsEmptyDesc");
+  renderPickTrend();
+  tbody.innerHTML = "";
+  if (!s) {
+    title.textContent = "加载中…";
+    desc.textContent = "正在读取只读库。";
+    empty.classList.remove("hidden");
+    $("#pickStatsFootLeft").textContent = "—";
+    return;
+  }
+  if (s.status === "not_upgraded" || s.status === "unavailable") {
+    title.textContent = s.status === "not_upgraded" ? "数据层未升级" : "选股数据不可读";
+    desc.textContent = s.reason || "等待选股程序首次导入与前向收益计算。";
+    empty.classList.remove("hidden");
+    $("#pickStatsFootLeft").textContent = "批次 " + state.pickBatch + " · 分组 " + state.pickGroup;
+    return;
+  }
+  const groups = Array.isArray(s.groups) ? s.groups : [];
+  if (!groups.length) {
+    title.textContent = "样本不足，继续积累";
+    desc.textContent = s.reason || "还没有可用的前向收益样本。";
+    empty.classList.remove("hidden");
+    $("#pickStatsFootLeft").textContent = "批次 " + state.pickBatch + " · 分组 " + state.pickGroup;
+    return;
+  }
+  empty.classList.add("hidden");
+  const horizons = ["1", "3", "5", "10"];
+  tbody.innerHTML = groups.map(function (group) {
+    const selected = (group.horizons || {})[state.pickHorizon] || {};
+    const cells = horizons.map(function (horizon) {
+      const summary = (group.horizons || {})[horizon] || {};
+      if (summary.status !== "ok") return '<td><span class="dim">样本不足</span></td>';
+      const value = num(summary.avg_return_pct);
+      return '<td class="' + signClass(value) + '">' + fmtPointPct(value, true) + "</td>";
+    }).join("");
+    const win = selected.status === "ok" ? Number(selected.win_rate_pct).toFixed(1) + "%" : "—";
+    const hit = selected.status === "ok" ? Number(selected.hit_rate_pct).toFixed(1) + "%" : "—";
+    const drawdown = selected.status === "ok" ? fmtPointPct(selected.avg_max_drawdown_pct) : "—";
+    const ddClass = selected.status === "ok" ? signClass(num(selected.avg_max_drawdown_pct)) : "muted";
+    return "<tr>" +
+      '<td class="group-cell">' + esc(group.label || group.key || "—") + "</td>" +
+      '<td class="num">' + (group.n_picks || 0) + "</td>" +
+      cells +
+      '<td class="num">' + win + "</td>" +
+      '<td class="num">' + hit + "</td>" +
+      '<td class="num ' + ddClass + '">' + drawdown + "</td>" +
+      "</tr>";
+  }).join("");
+  $("#pickStatsFootLeft").textContent = "批次 " + state.pickBatch + " · 分组 " +
+    (state.pickGroup === "month" ? "月份" : "层级") + " · 样本阈值 n≥" + (s.min_samples || 5) +
+    " · 数据截止 " + (s.to || s.catalog && s.catalog.last_date || "—");
+}
+function renderPicksPage() {
+  renderPickHeader();
+  renderPickNotice();
+  renderFunnel();
+  renderPicksTable();
+  renderPickStats();
+}
+
+/* ============================================================
    交互与启动
    ============================================================ */
 function renderPositionsPage() {
@@ -2881,6 +3553,7 @@ function renderAll() {
   renderStatusPage();
   renderEvents();
   if ($("#tab-equity").classList.contains("active")) renderEquity();
+  if ($("#tab-picks").classList.contains("active")) renderPicksPage();
 }
 function switchTab(key) {
   $$(".tab-btn").forEach(function (btn) {
@@ -2897,6 +3570,9 @@ function switchTab(key) {
     requestAnimationFrame(function () { renderEquity(); });
   } else if (key === "status") {
     renderStatusPage();
+  } else if (key === "picks") {
+    renderPicksPage();
+    loadPicksTab();
   } else {
     renderPositionsPage();
   }
@@ -2982,6 +3658,34 @@ function bindEvents() {
     renderEvents();
   });
 
+  $("#pickBatchChips").addEventListener("click", function (evt) {
+    const chip = evt.target.closest(".chip");
+    if (!chip || chip.dataset.batch === state.pickBatch) return;
+    state.pickBatch = chip.dataset.batch;
+    $$("#pickBatchChips .chip").forEach(function (el) { el.classList.toggle("active", el === chip); });
+    renderPicksPage();
+    loadPicksTab();
+  });
+
+  $("#pickGroupChips").addEventListener("click", function (evt) {
+    const chip = evt.target.closest(".chip");
+    if (!chip || chip.dataset.group === state.pickGroup) return;
+    state.pickGroup = chip.dataset.group;
+    $$("#pickGroupChips .chip").forEach(function (el) { el.classList.toggle("active", el === chip); });
+    renderPicksPage();
+    loadPicksTab();
+  });
+
+  $("#pickHorizonChips").addEventListener("click", function (evt) {
+    const chip = evt.target.closest(".chip");
+    if (!chip || chip.dataset.horizon === state.pickHorizon) return;
+    state.pickHorizon = chip.dataset.horizon;
+    $$("#pickHorizonChips .chip").forEach(function (el) { el.classList.toggle("active", el === chip); });
+    renderPickStats();
+  });
+
+  $("#pickRefresh").addEventListener("click", function () { loadPicksTab(); });
+
   let resizeTimer = null;
   window.addEventListener("resize", function () {
     if (resizeTimer) clearTimeout(resizeTimer);
@@ -3010,6 +3714,9 @@ function startTimers() {
   state.equityTimer = setInterval(function () {
     if (state.autoRefresh) loadEquity();
   }, EQUITY_MS);
+  state.picksTimer = setInterval(function () {
+    if (state.autoRefresh && $("#tab-picks").classList.contains("active")) loadPicksTab();
+  }, 60000);
   state.retryTimer = setInterval(function () {
     if (state.serviceDown && state.autoRefresh) {
       loadOverview();

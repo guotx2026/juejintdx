@@ -28,11 +28,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Callable, Optional
 
+import auto_picks
 import security_names
 
 from . import calibers
@@ -68,6 +70,21 @@ DEGRADED_PREV_CLOSE = "missing_prev_close"
 DEGRADED_ESTIMATED = "pnl_estimated"
 DEGRADED_NO_BASE = "no_base_date"
 DEGRADED_HEARTBEAT = "heartbeat_missing"
+
+# 自动选股只读视图：与 auto_picks.py / scripts/pick_stats.py 共用同一套表与口径。
+PICK_COLUMNS = ("pick_date", "code", "batch", "level", "level_rank", "entry_price")
+PICK_RETURN_COLUMNS = (
+    "pick_id",
+    "horizon",
+    "return_pct",
+    "max_gain_pct",
+    "max_drawdown_pct",
+    "peak_drawdown_pct",
+)
+FUNNEL_COLUMNS = ("snapshot_date", "candidate", "pullback", "shrink", "focus")
+BOARD_COLUMNS = ("snapshot_date", "board_code")
+PARAM_COLUMNS = ("snapshot_date", "key", "value")
+DEFAULT_FUNNEL_DAYS = 30
 
 HEARTBEAT_RUNNING_SECONDS = 60
 HEARTBEAT_DELAYED_SECONDS = 180
@@ -889,6 +906,682 @@ def unavailable_events() -> dict:
         "data_ts": None,
         "degraded": DEGRADED_DB,
     }
+
+
+# ---------------------------------------------------------------------------
+# /api/picks、/api/funnel、/api/pick-stats（自动选股只读视图）
+# ---------------------------------------------------------------------------
+
+
+def _to_float(value) -> Optional[float]:
+    number = calibers.to_decimal(value)
+    return float(number) if number is not None else None
+
+
+def _date_key(value) -> Optional[str]:
+    """YYYY-MM-DD / YYYYMMDD -> YYYYMMDD；无法识别时返回 None。"""
+    text = re.sub(r"[^0-9]", "", str(value or ""))
+    return text if len(text) == 8 else None
+
+
+def _iso_date(value) -> Optional[str]:
+    key = _date_key(value)
+    if key is None:
+        return None
+    return "%s-%s-%s" % (key[:4], key[4:6], key[6:8])
+
+
+def _iso_month(value) -> Optional[str]:
+    text = re.sub(r"[^0-9]", "", str(value or ""))
+    if len(text) != 6:
+        return None
+    return "%s-%s" % (text[:4], text[4:6])
+
+
+def _code6(value) -> Optional[str]:
+    digits = re.sub(r"[^0-9]", "", str(value or ""))
+    return digits[-6:] if len(digits) >= 6 else (digits or None)
+
+
+def _days_since(value) -> Optional[int]:
+    key = _date_key(value)
+    if key is None:
+        return None
+    try:
+        picked = datetime.strptime(key, "%Y%m%d").date()
+    except ValueError:
+        return None
+    today = datetime.now(SHANGHAI_TZ).date()
+    return max(0, (today - picked).days)
+
+
+def _missing_columns(conn: sqlite3.Connection, table: str, required) -> list[str]:
+    if not table_exists(conn, table):
+        return list(required)
+    cols = table_columns(conn, table)
+    return [name for name in required if name not in cols]
+
+
+def _latest_value(conn: sqlite3.Connection, table: str, column: str, where: str = "", params=()):
+    sql = "SELECT MAX(%s) AS value FROM %s" % (column, table)
+    if where:
+        sql += " WHERE " + where
+    try:
+        row = conn.execute(sql, tuple(params)).fetchone()
+    except sqlite3.Error:
+        return None
+    return row["value"] if row is not None else None
+
+
+def _latest_prices(conn: sqlite3.Connection) -> dict:
+    """持仓快照里的现价，仅用于已持仓的入选股；不额外请求行情。"""
+    if not table_exists(conn, "positions"):
+        return {}
+    cols = table_columns(conn, "positions")
+    if not {"symbol", "price"}.issubset(cols):
+        return {}
+    rows = conn.execute(
+        "SELECT symbol, price FROM positions LIMIT ?",
+        (MAX_LIMIT,),
+    ).fetchall()
+    prices = {}
+    for row in rows:
+        code = _code6(row["symbol"])
+        price = _to_float(row["price"])
+        if code and price is not None and price > 0:
+            prices[code] = price
+    return prices
+
+
+def _pick_level_label(level) -> str:
+    return auto_picks.LEVEL_LABEL.get(str(level or ""), str(level or "—"))
+
+
+def _empty_picks_payload(
+    date_text: Optional[str],
+    batch: str,
+    level: Optional[str],
+    status: str,
+    message: str,
+    degraded: str = "",
+) -> dict:
+    return {
+        "date": date_text,
+        "batch": batch,
+        "level": level,
+        "status": status,
+        "message": message,
+        "count": 0,
+        "levels": {name: 0 for name in auto_picks.LEVELS},
+        "picks": [],
+        "latest_date": None,
+        "data_ts": None,
+        "degraded": degraded,
+    }
+
+
+def build_picks_payload(
+    conn: sqlite3.Connection,
+    date: Optional[str] = None,
+    batch: str = "funnel",
+    level: Optional[str] = None,
+) -> dict:
+    """当日入选股票；层级按累计口径过滤（focus 也包含更深层）。"""
+    batch = str(batch or "").strip().lower()
+    if batch not in auto_picks.BATCHES:
+        batch = auto_picks.CHAIN_FUNNEL
+    level = str(level or "").strip().lower() or None
+    if level not in auto_picks.LEVELS:
+        level = None
+
+    missing = _missing_columns(conn, "stock_picks", PICK_COLUMNS)
+    if missing:
+        return _empty_picks_payload(
+            _iso_date(date),
+            batch,
+            level,
+            "not_upgraded",
+            "数据层未升级：stock_picks 缺少 %s" % "、".join(missing),
+            DEGRADED_SCHEMA,
+        )
+
+    latest = _latest_value(conn, "stock_picks", "pick_date", "batch=?", (batch,))
+    target = _date_key(date) or latest
+    if not target:
+        return _empty_picks_payload(
+            None,
+            batch,
+            level,
+            "empty",
+            "还没有该批次的选股记录",
+        )
+
+    select = select_columns(
+        conn,
+        "stock_picks",
+        (
+            "pick_date",
+            "code",
+            "symbol",
+            "name",
+            "entry_price",
+            "batch",
+            "level",
+            "level_rank",
+            "source",
+            "updated_at",
+            "imported_at",
+        ),
+    )
+    clauses = ["batch=?", "pick_date=?"]
+    params: list = [batch, target]
+    rank = auto_picks.LEVEL_RANK.get(level) if level else None
+    if rank is not None:
+        clauses.append("COALESCE(level_rank, 99) >= ?")
+        params.append(rank)
+    rows = conn.execute(
+        "SELECT %s FROM stock_picks WHERE %s "
+        "ORDER BY COALESCE(level_rank, 99) ASC, code ASC LIMIT ?"
+        % (select, " AND ".join(clauses)),
+        tuple(params + [MAX_LIMIT]),
+    ).fetchall()
+
+    names = _security_names(conn)
+    prices = _latest_prices(conn)
+    picks = []
+    level_counts = {name: 0 for name in auto_picks.LEVELS}
+    for row in rows:
+        code = str(row["code"] or "").strip()
+        symbol = str(row["symbol"] or "").strip() or None
+        item_level = str(row["level"] or "").strip() or None
+        if item_level in level_counts:
+            level_counts[item_level] += 1
+        raw_name = (
+            names.get(str(symbol or "").upper())
+            or names.get(code)
+            or security_names.clean_name(row["name"])
+        )
+        entry_price = _to_float(row["entry_price"])
+        price = prices.get(_code6(code) or "")
+        change_pct = None
+        if price is not None and entry_price is not None and entry_price > 0:
+            change_pct = round(price / entry_price - 1, 6)
+        row_level_rank = row["level_rank"]
+        try:
+            row_level_rank = int(row_level_rank)
+        except (TypeError, ValueError):
+            row_level_rank = auto_picks.LEVEL_RANK.get(item_level)
+        picks.append(
+            {
+                "symbol": symbol,
+                "code": code,
+                "name": raw_name,
+                "name_display": security_names.display_name(code or symbol, raw_name),
+                "level": item_level,
+                "level_rank": row_level_rank,
+                "level_label": _pick_level_label(item_level),
+                "entry_price": entry_price,
+                "price": price,
+                "change_pct": change_pct,
+                "batch": row["batch"],
+                "pick_date": _iso_date(row["pick_date"]),
+                "days_since": _days_since(row["pick_date"]),
+                "source": row["source"],
+                "time": _latest_text(row["updated_at"], row["imported_at"]),
+            }
+        )
+
+    data_ts = _latest_text(*(item["time"] for item in picks))
+    payload = _empty_picks_payload(
+        _iso_date(target),
+        batch,
+        level,
+        "ok" if picks else "empty",
+        "" if picks else "当日暂无入选记录",
+    )
+    payload.update(
+        {
+            "count": len(picks),
+            "levels": level_counts,
+            "picks": picks,
+            "latest_date": _iso_date(latest),
+            "data_ts": data_ts,
+        }
+    )
+    return payload
+
+
+def unavailable_picks(date=None, batch="funnel", level=None) -> dict:
+    return _empty_picks_payload(
+        _iso_date(date),
+        str(batch or "funnel"),
+        level,
+        "unavailable",
+        "选股数据不可读",
+        DEGRADED_DB,
+    )
+
+
+def _ratio_pct(numerator, denominator) -> Optional[float]:
+    if not denominator:
+        return None
+    return round(float(numerator) / float(denominator) * 100, 1)
+
+
+def _conversion(candidate, pullback, shrink, focus) -> dict:
+    return {
+        "candidate_to_pullback_pct": _ratio_pct(pullback, candidate),
+        "pullback_to_shrink_pct": _ratio_pct(shrink, pullback),
+        "shrink_to_focus_pct": _ratio_pct(focus, shrink),
+        "candidate_to_focus_pct": _ratio_pct(focus, candidate),
+    }
+
+
+def _empty_funnel_payload(days: int, status: str, message: str, degraded: str = "") -> dict:
+    return {
+        "days": days,
+        "status": status,
+        "message": message,
+        "window_start": None,
+        "window_end": None,
+        "latest_date": None,
+        "active_days": 0,
+        "counts": {name: 0 for name in auto_picks.LEVELS},
+        "conversion": _conversion(0, 0, 0, 0),
+        "conversion_status": "insufficient_data",
+        "latest": None,
+        "daily": [],
+        "boards": [],
+        "boards_status": "not_upgraded",
+        "boards_date": None,
+        "params": {},
+        "params_status": "not_upgraded",
+        "params_date": None,
+        "data_ts": None,
+        "degraded": degraded,
+    }
+
+
+def _read_boards(conn: sqlite3.Connection, window_end: Optional[str]) -> tuple[list, str, Optional[str]]:
+    missing = _missing_columns(conn, "board_snapshots", BOARD_COLUMNS)
+    if missing:
+        return [], "not_upgraded", None
+    date_value = _latest_value(
+        conn,
+        "board_snapshots",
+        "snapshot_date",
+        "snapshot_date<=?",
+        (window_end,),
+    )
+    if not date_value:
+        return [], "ok", None
+    select = select_columns(
+        conn,
+        "board_snapshots",
+        ("snapshot_date", "board_code", "board_name", "source"),
+    )
+    rows = conn.execute(
+        "SELECT %s FROM board_snapshots WHERE snapshot_date=? ORDER BY board_code ASC LIMIT ?"
+        % select,
+        (date_value, MAX_LIMIT),
+    ).fetchall()
+    boards = []
+    for row in rows:
+        code = str(row["board_code"] or "").strip()
+        name = str(row["board_name"] or "").strip() or None
+        boards.append(
+            {
+                "code": code,
+                "name": name,
+                "name_display": name or (code + "（未同步）"),
+                "date": _iso_date(row["snapshot_date"]),
+                "source": row["source"],
+            }
+        )
+    return boards, "ok", _iso_date(date_value)
+
+
+def _read_params(conn: sqlite3.Connection, window_end: Optional[str]) -> tuple[dict, str, Optional[str]]:
+    missing = _missing_columns(conn, "pick_params", PARAM_COLUMNS)
+    if missing:
+        return {}, "not_upgraded", None
+    date_value = _latest_value(
+        conn,
+        "pick_params",
+        "snapshot_date",
+        "snapshot_date<=?",
+        (window_end,),
+    )
+    if not date_value:
+        return {}, "ok", None
+    select = select_columns(conn, "pick_params", ("snapshot_date", "key", "value", "source"))
+    rows = conn.execute(
+        "SELECT %s FROM pick_params WHERE snapshot_date=? ORDER BY key ASC LIMIT ?" % select,
+        (date_value, MAX_LIMIT),
+    ).fetchall()
+    params = {}
+    for row in rows:
+        key = str(row["key"] or "").strip()
+        if key:
+            params[key] = _to_float(row["value"])
+    return params, "ok", _iso_date(date_value)
+
+
+def build_funnel_payload(conn: sqlite3.Connection, days="30") -> dict:
+    """最近 N 天五级漏斗数量、转化率、RMBK 热门板块与最新参数。"""
+    days = normalize_limit(days, default=DEFAULT_FUNNEL_DAYS, maximum=3650)
+    missing = _missing_columns(conn, "funnel_snapshots", FUNNEL_COLUMNS)
+    if missing:
+        return _empty_funnel_payload(
+            days,
+            "not_upgraded",
+            "数据层未升级：funnel_snapshots 缺少 %s" % "、".join(missing),
+            DEGRADED_SCHEMA,
+        )
+
+    latest = _latest_value(conn, "funnel_snapshots", "snapshot_date")
+    if not latest:
+        return _empty_funnel_payload(
+            days,
+            "insufficient_data",
+            "还没有漏斗快照：等待选股程序导入",
+        )
+
+    try:
+        latest_date = datetime.strptime(_date_key(latest), "%Y%m%d").date()
+    except (TypeError, ValueError):
+        return _empty_funnel_payload(days, "insufficient_data", "漏斗快照日期不合法")
+    start_key = (latest_date - timedelta(days=days - 1)).strftime("%Y%m%d")
+
+    select = select_columns(
+        conn,
+        "funnel_snapshots",
+        ("snapshot_date", "candidate", "pullback", "shrink", "focus", "imported_at"),
+    )
+    rows = conn.execute(
+        "SELECT %s FROM funnel_snapshots WHERE snapshot_date>=? AND snapshot_date<=? "
+        "ORDER BY snapshot_date ASC LIMIT ?" % select,
+        (start_key, latest, MAX_LIMIT),
+    ).fetchall()
+    if not rows:
+        return _empty_funnel_payload(
+            days,
+            "insufficient_data",
+            "筛选范围内没有漏斗快照",
+        )
+
+    daily = []
+    totals = {name: 0 for name in auto_picks.LEVELS}
+    imported = []
+    for row in rows:
+        counts = {
+            name: max(0, int(row[name] or 0))
+            for name in auto_picks.LEVELS
+        }
+        for name in auto_picks.LEVELS:
+            totals[name] += counts[name]
+        if row["imported_at"]:
+            imported.append(row["imported_at"])
+        daily.append(
+            {
+                "date": _iso_date(row["snapshot_date"]),
+                "candidate": counts["candidate"],
+                "pullback": counts["pullback"],
+                "shrink": counts["shrink"],
+                "focus": counts["focus"],
+                "conversion": _conversion(
+                    counts["candidate"], counts["pullback"], counts["shrink"], counts["focus"]
+                ),
+            }
+        )
+
+    active_days = sum(1 for item in daily if item["candidate"] > 0)
+    boards, boards_status, boards_date = _read_boards(conn, latest)
+    params, params_status, params_date = _read_params(conn, latest)
+    return {
+        "days": days,
+        "status": "ok",
+        "message": "",
+        "window_start": _iso_date(start_key),
+        "window_end": _iso_date(latest),
+        "latest_date": _iso_date(latest),
+        "active_days": active_days,
+        "counts": totals,
+        "conversion": _conversion(
+            totals["candidate"], totals["pullback"], totals["shrink"], totals["focus"]
+        ),
+        "conversion_status": "ok" if totals["candidate"] > 0 else "insufficient_data",
+        "latest": daily[-1],
+        "daily": daily,
+        "boards": boards,
+        "boards_status": boards_status,
+        "boards_date": boards_date,
+        "params": params,
+        "params_status": params_status,
+        "params_date": params_date,
+        "data_ts": _latest_text(*imported),
+        "degraded": "",
+    }
+
+
+def unavailable_funnel(days="30") -> dict:
+    return _empty_funnel_payload(
+        normalize_limit(days, default=DEFAULT_FUNNEL_DAYS, maximum=3650),
+        "unavailable",
+        "选股数据不可读",
+        DEGRADED_DB,
+    )
+
+
+def _empty_pick_stats_payload(
+    batch: str,
+    group_by: str,
+    status: str,
+    reason: str,
+    degraded: str = "",
+) -> dict:
+    return {
+        "batch": batch,
+        "group_by": group_by,
+        "from": None,
+        "to": None,
+        "status": status,
+        "reason": reason,
+        "min_samples": auto_picks.DEFAULT_MIN_SAMPLES,
+        "target_pct": auto_picks.DEFAULT_TARGET_PCT,
+        "horizons": {},
+        "groups": [],
+        "catalog": {
+            "total_picks": 0,
+            "by_batch": {},
+            "by_level": {},
+            "by_source": {},
+            "first_date": None,
+            "last_date": None,
+            "with_entry_price": 0,
+        },
+        "data_ts": None,
+        "degraded": degraded,
+    }
+
+
+def build_pick_stats_payload(
+    conn: sqlite3.Connection,
+    batch: Optional[str] = "funnel",
+    group_by: Optional[str] = "level",
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+) -> dict:
+    """前向收益统计；口径与 scripts/pick_stats.py 完全一致。"""
+    batch = str(batch or "").strip().lower() or None
+    if batch not in auto_picks.BATCHES:
+        batch = auto_picks.CHAIN_FUNNEL
+    group_by = "month" if str(group_by or "").strip().lower() == "month" else "level"
+
+    missing = _missing_columns(conn, "stock_picks", PICK_COLUMNS)
+    if missing:
+        return _empty_pick_stats_payload(
+            batch,
+            group_by,
+            "not_upgraded",
+            "数据层未升级：stock_picks 缺少 %s" % "、".join(missing),
+            DEGRADED_SCHEMA,
+        )
+    missing = _missing_columns(conn, "stock_pick_returns", PICK_RETURN_COLUMNS)
+    if missing:
+        return _empty_pick_stats_payload(
+            batch,
+            group_by,
+            "not_upgraded",
+            "数据层未升级：stock_pick_returns 缺少 %s" % "、".join(missing),
+            DEGRADED_SCHEMA,
+        )
+
+    from_key = _date_key(date_from)
+    to_key = _date_key(date_to)
+    select = select_columns(
+        conn,
+        "stock_picks",
+        (
+            "id",
+            "pick_date",
+            "code",
+            "batch",
+            "level",
+            "level_rank",
+            "entry_price",
+            "source",
+            "updated_at",
+        ),
+    )
+    clauses = ["batch=?"]
+    params: list = [batch]
+    if from_key:
+        clauses.append("pick_date>=?")
+        params.append(from_key)
+    if to_key:
+        clauses.append("pick_date<=?")
+        params.append(to_key)
+    picks = [
+        dict(row)
+        for row in conn.execute(
+            "SELECT %s FROM stock_picks WHERE %s ORDER BY pick_date, code LIMIT ?"
+            % (select, " AND ".join(clauses)),
+            tuple(params + [MAX_LIMIT]),
+        )
+    ]
+
+    if not picks:
+        payload = _empty_pick_stats_payload(batch, group_by, "insufficient_data", "没有选股记录")
+        payload["from"] = _iso_date(from_key)
+        payload["to"] = _iso_date(to_key)
+        return payload
+
+    ids = [pick["id"] for pick in picks]
+    returns = []
+    for start in range(0, len(ids), 500):
+        chunk = ids[start : start + 500]
+        marks = ",".join("?" for _ in chunk)
+        returns.extend(
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM stock_pick_returns WHERE pick_id IN (%s)" % marks,
+                chunk,
+            )
+        )
+    by_id = {pick["id"]: pick for pick in picks}
+    merged = []
+    for row in returns:
+        pick = by_id.get(row.get("pick_id"))
+        if not pick:
+            continue
+        item = dict(pick)
+        item.update(row)
+        merged.append(item)
+
+    horizons = list(auto_picks.DEFAULT_HORIZONS)
+    overall = {
+        str(horizon): auto_picks._summarize(
+            merged, horizon, auto_picks.DEFAULT_TARGET_PCT, auto_picks.DEFAULT_MIN_SAMPLES
+        )
+        for horizon in horizons
+    }
+
+    group_ids: dict = {}
+    group_rows: dict = {}
+    for pick in picks:
+        key = auto_picks._group_key(pick, group_by)
+        group_ids.setdefault(key, set()).add(pick["id"])
+    for row in merged:
+        key = auto_picks._group_key(row, group_by)
+        group_rows.setdefault(key, []).append(row)
+
+    if group_by == "level":
+        keys = sorted(group_ids, key=lambda name: auto_picks.LEVEL_RANK.get(name, 99))
+    else:
+        keys = sorted(group_ids)
+    groups = []
+    for key in keys:
+        rows = group_rows.get(key, [])
+        summary = {
+            str(horizon): auto_picks._summarize(
+                rows, horizon, auto_picks.DEFAULT_TARGET_PCT, auto_picks.DEFAULT_MIN_SAMPLES
+            )
+            for horizon in horizons
+        }
+        groups.append(
+            {
+                "key": _iso_month(key) if group_by == "month" else key,
+                "label": _pick_level_label(key) if group_by == "level" else _iso_month(key),
+                "n_picks": len(group_ids[key]),
+                "horizons": summary,
+            }
+        )
+
+    returns_ok = any(item.get("status") == "ok" for item in overall.values())
+    computed_at = _latest_text(*(row.get("computed_at") for row in returns))
+    updated_at = _latest_text(*(pick.get("updated_at") for pick in picks))
+    payload = {
+        "batch": batch,
+        "group_by": group_by,
+        "from": _iso_date(from_key),
+        "to": _iso_date(to_key),
+        "status": "ok" if returns_ok else "insufficient_data",
+        "reason": "" if returns_ok else (
+            "还没有可用的前向收益：先运行 pick_stats.py refresh"
+            if not merged
+            else "样本不足，继续积累"
+        ),
+        "min_samples": auto_picks.DEFAULT_MIN_SAMPLES,
+        "target_pct": auto_picks.DEFAULT_TARGET_PCT,
+        "horizons": overall,
+        "groups": groups,
+        "catalog": {
+            "total_picks": len(picks),
+            "by_batch": auto_picks._counts(picks, "batch"),
+            "by_level": auto_picks._counts(picks, "level"),
+            "by_source": auto_picks._counts(picks, "source"),
+            "first_date": _iso_date(min((pick["pick_date"] for pick in picks), default=None)),
+            "last_date": _iso_date(max((pick["pick_date"] for pick in picks), default=None)),
+            "with_entry_price": sum(1 for pick in picks if pick["entry_price"]),
+        },
+        "data_ts": _latest_text(computed_at, updated_at),
+        "degraded": "",
+    }
+    return payload
+
+
+def unavailable_pick_stats(batch="funnel", group_by="level", date_from=None, date_to=None) -> dict:
+    payload = _empty_pick_stats_payload(
+        str(batch or "funnel"),
+        "month" if str(group_by or "").strip().lower() == "month" else "level",
+        "unavailable",
+        "选股数据不可读",
+        DEGRADED_DB,
+    )
+    payload["from"] = _iso_date(date_from)
+    payload["to"] = _iso_date(date_to)
+    return payload
 
 
 # ---------------------------------------------------------------------------
