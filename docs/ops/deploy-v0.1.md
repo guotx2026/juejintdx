@@ -16,6 +16,7 @@
 - [0. 部署前准备与执行窗口](#0-部署前准备与执行窗口)
   - [0.0 一键部署（推荐）](#00-一键部署推荐)
   - [0.4 C 盘旧目录只读约束与迁移确认](#04-c-盘旧目录只读约束与迁移确认)
+  - [0.5 启动策略报 protobuf 错误怎么办](#05-启动策略报-protobuf-错误怎么办)
 - [1. 停止策略并备份数据库](#1-停止策略并备份数据库)
 - [2. 安装 / 更新 D:\juejintdx 的代码（不写 C 盘）](#2-安装--更新-djuejintdx-的代码不写-c-盘)
 - [3. 重启策略](#3-重启策略)
@@ -252,6 +253,113 @@ Invoke-RestMethod http://127.0.0.1:8770/api/readyz | ConvertTo-Json -Compress
 - D 盘库在写、C 盘库不写、心跳新鲜 → 迁移成功。
 - 两个库都在写 → 终端里还开着 C 盘旧策略，立即停掉，只保留 D 盘那一个（双实例会重复下单）。
 - D 盘库不写、C 盘库在写 → 终端打开的是旧目录的 `main.py`，关掉改开 `D:\juejintdx\main.py`。
+
+---
+
+### 0.5 启动策略报 protobuf 错误怎么办
+
+**症状**：
+
+```text
+TypeError: Descriptors cannot be created directly
+...
+File "gm\pb\common_pb2.py", line ...
+File "google\protobuf\descriptor.py", line ...
+```
+
+终端策略解释器是 `C:\Users\guotx\AppData\Local\Programs\Python\Python312\python.exe`，策略一启动就退出。
+
+**原因**：
+
+- gm SDK 里的 `gm/pb/*_pb2.py` 是旧版 protoc 生成的，在 protobuf 4.x（尤其是 4.21+ 的 C/upb 实现）下会拒绝创建描述符，于是抛 `TypeError: Descriptors cannot be created directly`。
+- gm 自己声明依赖 `protobuf<4`，本项目 `vendor/` 里放的是 `protobuf==3.20.3`。但**终端实际用的解释器**不一定是仓库自带的环境；如果它全局装了 protobuf 4.x，仍会报这个错。
+- 连上交易服务后还可能遇到第二个错：`AttributeError: 'FieldDescriptor' object has no attribute 'label'`。项目内 `pb_compat.py` 会补这个属性；`vendor/` 的 3.20.3 则从根上避开这两个问题。
+- Python 3.12 上不一定有 `protobuf==3.20.3` 的 cp312 二进制 wheel；能不能装，要以诊断时 `pip download` 的实际结果为准。
+
+**先诊断（只读，不改环境、不装包）**：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File D:\juejintdx\deploy\windows\fix-gm-env.ps1
+```
+
+报告写到 `D:\juejintdx\logs\diag-<时间>.txt`，包含：
+
+- `py -0p` 的所有解释器、`where python`、当前会话 PATH 里的 Python 版本；
+- 每个解释器的 `pip show gm protobuf`（版本、安装路径）；
+- 每个解释器执行 `pip download --only-binary=:all: --no-deps protobuf==3.20.3 -d <临时目录>` 的结果（成功/失败原因、wheel 是平台二进制还是通用 wheel）；
+- `import gm`、`import gm.pb.common_pb2` 在普通模式和 `PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python` 下是否成功；
+- `.emgm3\projects` 下是否已有终端复制过去的 `main.py`，以及它与 `D:\juejintdx\main.py`、C 盘旧目录 `main.py` 的哈希是否一致；
+- 用户级 `TRADER_STATE_DB` 当前值和 `.emgm3` 下是否已经落了 `trader_state.db`。
+
+想手工复核时，把 `<PY>` 换成 `py -0p` 里对应的 `python.exe`：
+
+```powershell
+py -0p
+where python
+
+# 版本与安装位置
+& "<PY>" -m pip show gm protobuf
+
+# 3.20.3 有没有可用的 wheel（只下载、不安装）
+& "<PY>" -m pip download --only-binary=:all: --no-deps protobuf==3.20.3 -d "$env:TEMP\pbcheck"
+
+# 复现启动错误；再试纯 Python 实现
+& "<PY>" -c "import gm.pb.common_pb2; print('ok')"
+$env:PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION = "python"
+& "<PY>" -c "import gm.pb.common_pb2; print('ok')"
+Remove-Item Env:\PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION
+```
+
+上面的 `$env:` 只影响当前 PowerShell 窗口，不会持久化；关闭窗口即恢复。
+
+**三种处理方式的取舍**：
+
+| 方式 | 做法 | 优点 | 代价 / 风险 | 适用 |
+| --- | --- | --- | --- | --- |
+| 降 protobuf | 在**策略专用 venv**或确认不影响其它库的解释器里装 `protobuf==3.20.3`（`--only-binary=:all:`） | 与 gm 声明的 `<4` 最匹配；能同时避开描述符错误和 `label` 错误 | 3.12 可能没有 cp312 二进制 wheel；全局降级会破坏 `onnxruntime` 等要求 protobuf>=4 的库 | 有 3.10/3.11，或 3.12 确实能拿到 wheel |
+| 换解释器 | 用 Python 3.10/3.11 建专用 venv，再按你确认过的方式安装 gm | 与其它项目隔离，长期最稳 | gm 支持哪些 Python 版本、终端能否指定 venv 解释器，均**待确认**；需要重装 gm | 机器上已有 3.10/3.11，或愿意装一个 |
+| 纯 Python 兜底 | 用户级环境变量 `PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python` | 不改任何包，最快能绕过启动错误 | gm 行情解析变慢、CPU 升高；只是临时方案；后续若报 `label` 错误仍需 `pb_compat.py` | 盘中应急、先让策略跑起来 |
+
+补充：
+
+- 本仓库已经有 `vendor/`（protobuf 3.20.3），`main.py` 会在 `import gm.api` 之前把它插到 `sys.path` 最前。如果终端复制到 `.emgm3` 的项目里也带着 `vendor/`，通常不需要改全局环境；诊断报告会显示当前解释器实际导入的 protobuf 版本，以及 `.emgm3` 项目下有没有 `vendor/` 和 `pb_compat.py`。如果只有 `main.py` 被复制过去、没有 `vendor/`，就按下面的三种方式处理。
+- `vendor/` 缺失时，`pb_compat.py` 会在进程内切纯 Python 实现并补 `FieldDescriptor.label`；它治不了所有 protobuf 4+ 差异，正式方案仍是 `vendor/` 或专用 venv。
+- 不要为了“先跑起来”把 gm 的安装命令猜着执行。gm 的安装方式、支持的 Python 版本以官方说明为准；本仓库脚本只处理 protobuf 和环境变量，不代装 gm。
+
+**修复命令**：
+
+```powershell
+# 常规修复：按优先级检查兼容解释器、按需建 D:\juejintdx\.venv-gm-*、设置 TRADER_STATE_DB
+powershell -NoProfile -ExecutionPolicy Bypass -File D:\juejintdx\deploy\windows\fix-gm-env.ps1 -Fix
+
+# 盘中应急：额外启用纯 Python protobuf 兜底（会打印关闭命令和性能告警）
+powershell -NoProfile -ExecutionPolicy Bypass -File D:\juejintdx\deploy\windows\fix-gm-env.ps1 -Fix -UsePurePythonProtobuf
+```
+
+脚本的写边界：
+
+- 只写 `D:\juejintdx`（venv、日志、报告）和**用户级**环境变量；不写、不删、不改名 C 盘旧目录 `C:\Users\guotx\Documents\DuMate\掘金量化\multi_pool_trader` 下的任何文件。
+- 不自动改任何解释器的全局 `site-packages`；需要装 protobuf 时优先建 `D:\juejintdx\.venv-gm-<版本>`。
+- 如果 3.10/3.11 解释器已经装了 gm，脚本只打印 `pip install protobuf==3.20.3` 的命令和回滚方法，不自动改它的 `site-packages`；确认 gm 支持该 Python 版本后再手工执行。
+- 每个改动都会打印回滚方法（删除 venv、恢复/删除环境变量）。
+
+**`.emgm3` 复制机制与 `TRADER_STATE_DB` 的关系**：
+
+1. 掘金终端会把策略复制到 `C:\Users\guotx\.emgm3\projects\<uuid>\main.py` 再运行。此时进程的当前目录、`main.py` 的 `__file__` 都在 `.emgm3` 下，不是 `D:\juejintdx`。
+2. `state_store.py` 的取库顺序是：`TRADER_STATE_DB` → 调用方传入的目录（`main.py` 传自身所在目录）→ 当前工作目录。终端复制运行且没有设置 `TRADER_STATE_DB` 时，库会落到 `.emgm3\projects\<uuid>\trader_state.db`，而 Web 仍在读 `D:\juejintdx\trader_state.db`，于是页面看不到最新持仓/盈亏，甚至像是“策略没写库”。
+3. `-Fix` 会设置用户级 `TRADER_STATE_DB=D:\juejintdx\trader_state.db`，让终端里启动的策略、控制台、Web 指向同一个库。该变量对**当前用户的所有掘金策略**生效；如果终端里还有其它策略，先确认它们是否应该共库，否则不要直接共用。
+4. 设置用户级变量后必须**重启掘金终端**（以及已打开的 PowerShell/CMD）才会继承；必要时注销或重启资源管理器刷新环境。重启后确认：
+   - `D:\juejintdx\trader_state.db` 的修改时间持续刷新；
+   - `meta.heartbeat` 是最近 1 分钟内的；
+   - `.emgm3\projects\...\trader_state.db` 不再更新。
+5. `.emgm3` 下历史遗留的 `trader_state.db` 不要直接删除；先确认没有策略正在使用，再按需归档。C 盘旧目录仍然只读，回滚见 10.6。
+
+**未验证项 / 待确认**（不要当成已知结论）：
+
+- gm 官方支持的 Python 版本范围（3.10/3.11 只是本机可尝试的组合，不代表 gm 官方支持）。
+- 掘金终端是否支持为单个策略指定 venv 的 `python.exe`；如果不支持，专用 venv 方案只能用于验证，不能直接上线。
+- Python 3.12 上 `protobuf==3.20.3` 是否有可安装的 cp312 平台 wheel；以诊断报告里的 `pip download` 结果为准。
+- 终端重启后是否立即继承用户级环境变量；若没有，按 0.5 第 4 条注销/重启资源管理器后再试。
 
 ---
 
@@ -1884,6 +1992,8 @@ LIMIT 20;
 | 现象 | 优先检查 | 处理 |
 | --- | --- | --- |
 | 策略启动报 `no such column` | `$DB` 是否真实库；`state_store.py` 哈希 | 重新确认 0.3，重新复制 2.2 |
+| 策略启动报 `TypeError: Descriptors cannot be created directly` | 终端解释器的 gm/protobuf 版本；是否带 `vendor/` | 按 0.5 诊断，再选降 protobuf / 换解释器 / 纯 Python 兜底 |
+| 策略在 `.emgm3` 下运行、Web 看不到持仓 | `TRADER_STATE_DB` 是否指向 `D:\juejintdx\trader_state.db` | 按 0.5 设置用户级变量并重启终端 |
 | 心跳一直不动 | 策略是否运行；`UI_EXPORT`；定时器是否支持 | 停掉多余实例；恢复 `UI_EXPORT`；看 `events` |
 | `readyz` 返回 `schema_not_upgraded` | `cash_flows` 是否创建；Web 指向的库 | 执行第 5 节；核对 `TRADER_STATE_DB` |
 | `readyz` 返回 `db_unavailable` | 库路径、权限、文件是否存在 | 用绝对路径；确认服务账户可读 |
