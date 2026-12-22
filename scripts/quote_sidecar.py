@@ -51,10 +51,10 @@ MEMBERS_FILE = os.path.join("config", "breadth_constituents.json")
 LOG_MAX_BYTES = 2 * 1024 * 1024
 
 #: 涨跌幅换算：参考实现注释明确「API 返回小数（0.01=1%）」，所以 ×100。
-#: 若真机上发现 field 14 直接是百分数，把它改成 1.0 即可（见 docs §2.3）。
+#: 若真机上发现 field 14 直接是百分数，把它改成 1.0 即可（见 docs §2.4）。
 PCT_SCALE = 100.0
-#: A 股单日涨跌幅上限 20%，换算后超过这个值说明单位或字段不对，宁可丢弃也不发错数。
-PCT_LIMIT = 21.0
+#: 换算后的绝对值上限：新股首日 +44%、北交所 ±30% 都属正常，50 以上只可能是 ×100 用错了。
+PCT_LIMIT = 60.0
 
 #: 6 个受监控指数 → 金字塔代码（市场前缀 + 6 位）
 INDEX_CODES = (
@@ -76,14 +76,15 @@ INDEX_PROXY_ETFS = {
     "399330": (("159901", "sz"),),
 }
 
-#: 指数 → 金字塔板块名候选（与参考实现里的 block 同名，与 readside/breadth.py 的别名一致）
+#: 指数 → 金字塔板块名候选。**第一个名字必须与参考实现完全一致**（那才是金字塔里真实存在的），
+#: 其余只是深浅市命名差异的兜底；全部落空会连同「试过哪些名字、各返回了什么」一起写进 warnings。
 INDEX_BLOCKS = {
-    "000016": ("上证50", "上证50指数"),
-    "000300": ("沪深300", "沪深300指数"),
-    "000688": ("科创50", "科创板50"),
-    "000905": ("中证500", "中证500指数"),
-    "399006": ("创业板指", "创业板"),
-    "399330": ("深证100", "深证100R"),
+    "000016": ("上证50", "上证50指数", "上证50ETF"),
+    "000300": ("沪深300", "沪深300指数", "沪深300ETF"),
+    "000688": ("科创50", "科创板50", "科创50指数"),
+    "000905": ("中证500", "中证500指数", "中证500ETF"),
+    "399006": ("创业板指", "创业板指数", "创业板", "创业板ETF"),
+    "399330": ("深证100", "深证100指数", "深证100R", "深证100ETF"),
 }
 
 #: 采样间隔（秒）：参考实现用 60 秒节流，实时场景收紧到 5 秒；实际粒度仍受金字塔
@@ -94,14 +95,9 @@ REFRESH_SEC = 5
 _API = {}
 PYRAMID_API = False
 try:  # pragma: no cover - 只有金字塔里才有这个模块
-    from PythonApi import get_blocks, get_dynainf, log_debug_info, update_blocks  # noqa: F401
+    from PythonApi import get_blocks, get_dynainf
 
-    _API = {
-        "get_dynainf": get_dynainf,
-        "get_blocks": get_blocks,
-        "log_debug_info": log_debug_info,
-        "update_blocks": update_blocks,
-    }
+    _API = {"get_dynainf": get_dynainf, "get_blocks": get_blocks}
     PYRAMID_API = True
 except Exception:  # ImportError 之外，金字塔启动早期也可能拿到半初始化的模块
     _API = {}
@@ -174,23 +170,26 @@ def _require(name):
 def fetch_quotes(pairs):
     """取一次涨跌快照。
 
-    ``pairs``：``[(6 位代码, market), ...]``，前 6 个是受监控指数。
-    返回 ``(quotes, warnings)``；取不到的条目直接不出现（不填假值）。
+    ``pairs``：``[(6 位代码, market), ...]``。
+    返回 ``(quotes, warnings, detail)``；``detail`` 记录 ``requested/quoted`` 与
+    「无报价」「单位可疑」的代码清单，供发布端区分「没行情」和「解析失败」。
+    取不到的条目直接不出现（不填假值），由消费端计为 ``no_quote``。
     """
     get_dynainf = _require("get_dynainf")
     quotes = []
     warnings = []
-    empty = 0
-    bad_unit = 0
+    detail = {"requested": 0, "quoted": 0, "no_quote": [], "unit_dropped": []}
 
     for code6, market in pairs:
+        detail["requested"] += 1
         pct, reason = _pct_value(_safe_dynainf(get_dynainf, pyramid_code(code6, market)))
         if pct is None:
-            if reason == "单位可疑" or reason.startswith("单位可疑"):
-                bad_unit += 1
+            if reason.startswith("单位可疑"):
+                detail["unit_dropped"].append(code6)
             else:
-                empty += 1
+                detail["no_quote"].append(code6)
             continue
+        detail["quoted"] += 1
         quotes.append(
             {
                 "code": code6,
@@ -205,15 +204,19 @@ def fetch_quotes(pairs):
             }
         )
 
-    if empty:
-        warnings.append("%d 只标的 get_dynainf(code, 14) 返回空/异常，已按缺失处理" % empty)
-    if bad_unit:
+    if detail["no_quote"]:
         warnings.append(
-            "%d 只标的涨跌幅超出 ±%d%%，疑似单位不符（field 14 可能已是百分数）；"
-            "确认后可把 PCT_SCALE 改为 1.0" % (bad_unit, int(PCT_LIMIT))
+            "%d 只标的 get_dynainf(code, 14) 返回空/异常（多为停牌或未订阅），计为无行情、"
+            "不计入涨跌家数；示例：%s" % (len(detail["no_quote"]), "、".join(detail["no_quote"][:5]))
+        )
+    if detail["unit_dropped"]:
+        warnings.append(
+            "%d 只标的涨跌幅换算后超出 ±%d%%，疑似单位不符（field 14 可能已是百分数）；"
+            "确认后可把 PCT_SCALE 改为 1.0；示例：%s"
+            % (len(detail["unit_dropped"]), int(PCT_LIMIT), "、".join(detail["unit_dropped"][:5]))
         )
     warnings.append("最新价/昨收/成交量/成交额未取：参考实现只用 field 14（涨跌幅），这些字段号未确认")
-    return quotes, warnings
+    return quotes, warnings, detail
 
 
 def _safe_dynainf(get_dynainf, code):
@@ -255,35 +258,78 @@ def fetch_indices(warnings):
     return quotes
 
 
+def _describe_return(value):
+    """把 get_blocks 的返回值说清楚，供「取不到」的告警定位。"""
+    if value is None:
+        return "返回 None"
+    try:
+        length = len(value)
+    except TypeError:
+        return "返回 %s" % type(value).__name__
+    if length == 0:
+        return "返回空列表"
+    return "返回 %d 只" % length
+
+
 def fetch_members(warnings):
-    """用 ``get_blocks(板块名, 1)`` 取 6 个指数的成分股（参考实现同一套板块名）。"""
+    """用 ``get_blocks(板块名, 1)`` 取 6 个指数的成分股（板块名以参考实现为准）。
+
+    返回 ``{"members": [...], "details": {指数: {...}}, "unparsed": [...]}``：
+
+    * ``details[code]["block"]`` 命中的板块名，``count`` 归一后的只数，
+      ``attempts`` 里是「试过哪个名字 → 返回了什么」，全部落空时也会原样带进告警；
+    * ``unparsed`` 是 ``split_code`` 认不出的原始代码（属代码格式问题，必须显式报出来）。
+    """
     get_blocks = _require("get_blocks")
     members = []
+    details = {}
+    unparsed = []
+
     for index_code, names in sorted(INDEX_BLOCKS.items()):
+        attempts = []
         found = None
         used = ""
         for name in names:
             try:
                 got = get_blocks(name, 1)
+                attempts.append((name, _describe_return(got)))
             except Exception as exc:
-                warnings.append("get_blocks(%s) 失败：%s" % (name, exc))
+                attempts.append((name, "异常：%s" % exc))
                 got = None
             if got:
                 found = got
                 used = name
                 break
         if not found:
-            warnings.append("板块 %s 取不到成分（%s）" % (index_code, "/".join(names)))
+            details[index_code] = {
+                "block": "",
+                "count": 0,
+                "attempts": attempts,
+            }
+            warnings.append(
+                "板块 %s 取不到成分：%s"
+                % (index_code, "；".join("%s → %s" % (name, text) for name, text in attempts))
+            )
             continue
+
         seen = set()
         for raw in found:
             code6, market = split_code(raw)
-            if not code6 or code6 in seen:
+            if not code6:
+                if len(unparsed) < 10:
+                    unparsed.append(str(raw))
+                continue
+            if code6 in seen:
                 continue
             seen.add(code6)
             members.append({"index_code": index_code, "member_code": code6, "market": market})
-        warnings.append("指数 %s 成分来自金字塔板块「%s」：%d 只" % (index_code, used, len(seen)))
-    return members, warnings
+        details[index_code] = {"block": used, "count": len(seen), "attempts": attempts}
+
+    if unparsed:
+        warnings.append(
+            "有成分代码无法归一（应为 SH600000 / SZ000001 / 600000 形式）：%s" % "、".join(unparsed)
+        )
+    return {"members": members, "details": details, "unparsed": unparsed}
 
 
 # ---------------------------------------------------------------------------
@@ -321,9 +367,9 @@ def _load_members_file(repo):
 
 
 def collect_pairs(members):
-    """指数 + 成分股 → 去重后的 ``[(code6, market)]``（指数在前）。"""
-    pairs = list(INDEX_CODES)
-    seen = set(code for code, _market in pairs)
+    """成分股 → 去重后的 ``[(6 位代码, market)]``；指数单独由 ``fetch_indices`` 取，避免重复调用。"""
+    pairs = []
+    seen = set()
     for item in members:
         code6, market = split_code(item.get("member_code"))
         if not code6 or code6 in seen:
@@ -344,28 +390,41 @@ def publish_once(repo, bridge, log, sqlite=True):
         raise RuntimeError("当前进程里没有 PythonApi：请在金字塔里以 Python 策略方式运行本脚本")
 
     warnings = []
-    block_members, _block_warnings = fetch_members(warnings)
+    info = fetch_members(warnings)
+    block_members = info["members"]
     local_members, local_path = _load_members_file(repo)
     if not block_members and local_members:
-        warnings.append("金字塔板块取不到成分，改用本地名单：%s" % local_path)
+        warnings.append("金字塔板块全部取不到成分，改用本地名单：%s" % local_path)
     members = block_members or local_members
+    details = info["details"] if block_members else {}
 
-    quotes = fetch_indices(warnings)
+    index_list = fetch_indices(warnings)
     pairs = collect_pairs(members)
-    fetched, quote_warnings = fetch_quotes(pairs)
+    fetched, quote_warnings, detail = fetch_quotes(pairs)
     warnings.extend(quote_warnings)
 
-    # 指数字段以 fetch_indices 为准（含 ETF 代理逻辑），成分股用 fetch_quotes 的结果
-    index_set = set(code for code, _market in INDEX_CODES)
-    merged = list(quotes) + [item for item in fetched if item["code"] not in index_set]
+    member_codes = set(code for code, _market in pairs)
+    no_quote = [code for code in detail["no_quote"] if code in member_codes]
+    unit_dropped = [code for code in detail["unit_dropped"] if code in member_codes]
+    stats = {
+        "quotes": len(index_list) + len(fetched),
+        "index_quotes": len(index_list),
+        "members": len(members),
+        "unique_members": len(member_codes),
+        "member_quotes": len(member_codes) - len(no_quote) - len(unit_dropped),
+        "no_quote_members": len(no_quote),
+        "unit_dropped_members": len(unit_dropped),
+        "unparsed_members": len(info["unparsed"]),
+    }
 
     snapshot, report = bridge.normalize(
         {
             "source": "pyramid:pythonapi",
             "quote_ts": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "quotes": merged,
+            "quotes": list(index_list) + fetched,
             "members": members,
             "warnings": warnings,
+            "stats": stats,
         },
         seq=_next_seq(repo, bridge),
         members_extra=[],
@@ -378,16 +437,31 @@ def publish_once(repo, bridge, log, sqlite=True):
     if sqlite:
         bridge.write_sqlite(snapshot, out_dir)
     log.write(
-        "[发布] %d 条行情 / %d 条成分映射 / seq=%d / 告警 %d 条 → %s"
-        % (report["quotes"], report["members"], report["seq"], len(warnings), json_path)
+        "[发布] 行情 %d（指数 %d / 成分 %d）/ 成分映射 %d（唯一 %d）/ 无行情 %d / "
+        "单位异常 %d / 未识别代码 %d / seq=%d → %s"
+        % (stats["quotes"], stats["index_quotes"], stats["member_quotes"], stats["members"],
+           stats["unique_members"], stats["no_quote_members"], stats["unit_dropped_members"],
+           stats["unparsed_members"], report["seq"], json_path)
     )
-    for item in warnings[:4]:
-        log.write("  · " + str(item))
+    for index_code in sorted(INDEX_BLOCKS):
+        item = details.get(index_code)
+        if item and item["count"]:
+            log.write("  · 成分 %s ← 板块「%s」%d 只" % (index_code, item["block"], item["count"]))
+        else:
+            attempts = "；".join("%s→%s" % (name, text) for name, text in (item or {}).get("attempts", []))
+            log.write("  · 成分 %s ← 缺席（%s）" % (index_code, attempts or "未尝试"))
+    for item in warnings[:12]:
+        log.write("  ! " + str(item))
     return report["quotes"]
 
 
 class Logger(object):
-    """同时写本地日志和金字塔日志（后者没有就跳过）。"""
+    """只写一条通道：UTF-8 文本文件 + 标准输出。
+
+    早先的版本还会把同一行交给金字塔 ``log_debug_info(self.path, ...)``，两次写入落在同一个
+    文件里：金字塔按 GBK 追加，文件本身是 UTF-8，于是每行出现两遍、第二遍还是乱码。
+    现在**不再调用** ``log_debug_info``；要看金字塔自己的日志就另开目录，绝不能指向本文件。
+    """
 
     def __init__(self, path):
         self.path = path
@@ -400,23 +474,21 @@ class Logger(object):
 
     def write(self, text):
         line = "%s %s" % (dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), text)
-        print(line)
+        try:
+            print(line)
+        except UnicodeEncodeError:  # 金字塔 GUI 控制台是 GBK
+            print(line.encode("gbk", "replace").decode("gbk", "replace"))
         try:
             if os.path.isfile(self.path) and os.path.getsize(self.path) > LOG_MAX_BYTES:
                 os.replace(self.path, self.path + ".1")
         except OSError:
             pass
         try:
+            # 金字塔里 open() 的默认编码随 locale（cp936），必须显式指定 UTF-8
             with open(self.path, "a", encoding="utf-8", newline="\n") as handle:
                 handle.write(line + "\n")
         except OSError:
             pass
-        api_log = _API.get("log_debug_info")
-        if api_log is not None:
-            try:
-                api_log(self.path, text)
-            except Exception:
-                pass
 
 
 def resolve_repo(path=None):

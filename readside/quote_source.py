@@ -383,10 +383,30 @@ def load(path=None, now=None, max_age=None) -> dict:
         }
     )
     out["index_pcts"] = {key[1:]: item for key, item in normalized["quotes"].items() if key[1:] in _index_codes()}
+    published_stats = payload.get("stats")
+    if isinstance(published_stats, str):
+        try:
+            published_stats = json.loads(published_stats)
+        except ValueError:
+            published_stats = {}
+    published_stats = published_stats if isinstance(published_stats, dict) else {}
+
+    def _stat(key):
+        try:
+            return int(published_stats.get(key) or 0)
+        except (TypeError, ValueError):
+            return 0
+
     out["stats"] = {
         "quotes": len(normalized["quotes"]),
         "members": sum(len(value) for value in normalized["members"].values()),
         "indices": len(out["index_pcts"]),
+        # 下面几项来自发布端：区分「没行情」与「代码没归一」，两者含义不同
+        "unique_members": _stat("unique_members") or len(normalized["quotes"]),
+        "member_quotes": _stat("member_quotes"),
+        "no_quote_members": _stat("no_quote_members"),
+        "unit_dropped_members": _stat("unit_dropped_members"),
+        "unparsed_members": _stat("unparsed_members"),
     }
     if age > limit:
         out["state"] = STATE_STALE

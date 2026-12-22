@@ -203,6 +203,30 @@ def _next_seq(path):
         return 1
 
 
+#: 发布端统计字段：用来区分「没行情」与「代码没归一」，页面上两者含义完全不同
+STAT_KEYS = (
+    "quotes",
+    "index_quotes",
+    "members",
+    "unique_members",
+    "member_quotes",
+    "no_quote_members",
+    "unit_dropped_members",
+    "unparsed_members",
+)
+
+
+def _stats_of(raw):
+    out = {}
+    if isinstance(raw, dict):
+        for key in STAT_KEYS:
+            try:
+                out[key] = int(raw.get(key) or 0)
+            except (TypeError, ValueError):
+                out[key] = 0
+    return out
+
+
 def _session_state(clock):
     if clock.weekday() >= 5:
         return "closed"
@@ -291,6 +315,7 @@ def normalize(payload, now=None, seq=1, source=None, session_state=None, members
         "session_state": str(session_state or payload.get("session_state") or _session_state(clock))[:16],
         "seq": int(seq),
         "warnings": [str(item)[:200] for item in (payload.get("warnings") or [])][:20],
+        "stats": _stats_of(payload.get("stats")),
         "quotes": [quotes[key] for key in sorted(quotes)],
         "members": [
             {"index_code": index_code, "member_code": member, "market": _market_name(member)}
@@ -350,6 +375,7 @@ def write_sqlite(snapshot, directory=None):
             "session_state": snapshot["session_state"],
             "seq": str(snapshot["seq"]),
             "warnings": json.dumps(snapshot.get("warnings") or [], ensure_ascii=False),
+            "stats": json.dumps(snapshot.get("stats") or {}, ensure_ascii=False),
         }
         conn.executemany("INSERT INTO meta (key, value) VALUES (?, ?)", sorted(meta.items()))
         conn.executemany(

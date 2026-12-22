@@ -23,6 +23,8 @@
 | 成分股 | **用 `get_blocks(板块名, 1)` 取**，板块名与参考实现一致；取不到才退回本地名单 |
 | 延迟 | 发布端 5 秒 + Web 实时循环 5 秒 → 页面平均约 5 秒、最坏约 10 秒（受 `handle_bar` 周期约束） |
 | 取不到的字段 | 最新价 / 昨收 / 成交量 / 成交额：`get_dynainf` 只用了字段 14，这些留 `None` 并写 warning |
+| 无行情成分 | 不塞假值、也不从分母里消失：快照 `stats.no_quote_members` + 每行 `counts.missing`，页面写「无行情 N（不计涨跌）」 |
+| 日志 | 只写一条通道（UTF-8 文件 + stdout），**不再调** `log_debug_info`，避免同一文件被 GBK 重复追加 |
 
 ---
 
@@ -37,7 +39,7 @@
 | L305 | `float(val) * 100.0` | API 返回**小数**（0.01 = 1%） | `PCT_SCALE = 100.0`；若真机发现是百分数，改成 1.0 |
 | L219/L233 | `get_blocks(板块名, 1)` | 取板块成分股列表 | 指数成分股名单直接用它 |
 | L211 | `update_blocks(codes, 板块名)` | 建/改板块 | **不用**（不该改金字塔的板块配置） |
-| L176 | `log_debug_info(路径, 文本)` | 金字塔日志 | 侧车日志同时写本地文件与这里 |
+| L176 | `log_debug_info(路径, 文本)` | 金字塔日志 | **不用**：侧车只写自己的 UTF-8 日志（同一文件被 GBK 再追加会重复且乱码） |
 | L164/L399/L263 | `init(context)` / `handle_bar(context)` / `exit(context)` | 策略生命周期 | 侧车入口照此实现 |
 | L31 | `REFRESH_SEC = 60` + `time.time()` 节流 | `handle_bar` 频率高于 60 秒，脚本自己限速 | 侧车 `REFRESH_SEC = 5`，同样自限速 |
 | L34-44 | `'SH510300'`… | 代码是「市场前缀 + 6 位」8 字符 | `pyramid_code()` / `split_code()` 负责与 6 位互转 |
@@ -70,8 +72,8 @@
 ### 2.4 涨跌幅单位与兜底规则（侧车实现细节）
 
 1. 字段 14 按参考实现当**小数**处理：`pct = value * 100`；
-2. 单条换算后 `|pct| > 21%` 视为**单位可疑**（A 股单日上限 20%），整条丢弃并累计告警——
-   宁可缺一条，也不发一个错 100 倍的数；
+2. 单条换算后 `|pct| > 60%` 视为**单位可疑**（新股首日 +44%、北交所 ±30% 都属正常，超过 60 只可能是
+   ×100 用错），整条丢弃并累计告警——宁可缺一条，也不发一个错 100 倍的数；
 3. 指数代码（`SH000016` 等）参考实现没有直接用过，所以：先取指数代码，取不到再用**参考实现验证过的
    代理 ETF**（上证50→510050、沪深300→510300/159919、科创50→588000/588080、中证500→510500/159922、
    创业板指→159915、深证100→159901），并在快照 `warnings` 里写明「用 ETF 代理」；
@@ -117,6 +119,11 @@
   "session_state": "trading",
   "seq": 1024,
   "warnings": ["指数字段...", "最新价/昨收..."],
+  "stats": {
+    "quotes": 824, "index_quotes": 6, "members": 1100, "unique_members": 1050,
+    "member_quotes": 818, "no_quote_members": 232,
+    "unit_dropped_members": 0, "unparsed_members": 0
+  },
   "quotes": [
     {"code": "1000300", "market": "sh", "name": "", "last": null, "prev_close": null,
      "pct": -1.21, "volume": null, "amount": null, "ts": ""},
@@ -129,6 +136,10 @@
 
 - `code` 7 位（`1` 沪 / `0` 深 / `2` 北），消费端也接受 6 位 + `market`；
 - `warnings` 会透传到 `realtime.warnings` 并在页面提示区出现（最多 2 条）；
+- `stats` 让「没行情」与「代码没归一」可区分：`no_quote_members` 是停牌/未订阅（正常），
+  `unparsed_members` 是 `split_code` 认不出的代码（bug，必须为 0）；两者都不进涨跌家数的分母；
+- 每轮日志固定打印 6 行 `成分 <指数> ← 板块「…」N 只` 或 `← 缺席（试过哪些板块名→返回什么）`，
+  指数缺席不再需要翻快照才知道；
 - SQLite 同内容，表 `meta/quotes/members`，`journal_mode=DELETE`，读端 `mode=ro`。
 
 ### 4.2 侧车：策略形态 + 独立验证
@@ -197,7 +208,9 @@ python "D:\juejintdx\scripts\quote_sidecar.py" --repo "D:\juejintdx" --api-check
 
 ## 6. 指数成分股名单（按优先级）
 
-1. **`get_blocks(板块名, 1)`**（金字塔板块，参考实现同款）→ 页面标「金字塔实时名单」；
+1. **`get_blocks(板块名, 1)`**（金字塔板块，板块名以参考实现为准：上证50 / 沪深300 / 科创50 /
+   中证500 / 创业板指 / 深证100；每个指数还带 2~3 个兜底名，如「创业板指数」「深证100R」「深证100ETF」）
+   → 页面标「金字塔实时名单」；
 2. **`config/breadth_constituents.json`**（本地名单，`{"000300": ["1600000", ...]}`）→ 板块取不到时自动退回，
    快照 `warnings` 里会写「改用本地名单」；
 3. **`T0002/hq_cache/block_zs.dat`**（通达信板块，本机已证明解析不出，仅作最后兜底）。
@@ -268,3 +281,6 @@ python "D:\juejintdx\scripts\quote_sidecar.py" --repo "D:\juejintdx" --self-test
 4. 金字塔是 CPython 3.7：侧车与 `quote_bridge.py` 只用 3.7 语法与标准库；
    `configparser.getfloat(sec, opt, fallback)` 这类 3.8+ 用法在金字塔里会报错（参考实现已踩过），不要加。
 5. 盘后 `quote_ts` 会停在最后一次推送，超过阈值后自然降级为日线口径。
+6. 成分股无行情（停牌/未订阅）是正常现象：只计入 `no_quote_members` 与每行「无行情 N」，不参与涨跌比例；
+   若 `unparsed_members > 0` 才是代码归一出问题，需要看日志里打印的原始代码。
+7. 日志只有一个写入者（侧车自己）；把金字塔的 `log_debug_info` 指向同一个文件会重新引入重复+乱码。

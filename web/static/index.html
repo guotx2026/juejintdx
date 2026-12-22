@@ -4072,8 +4072,13 @@ function renderBreadthHeader() {
     if (p && p.quote_source === "realtime") {
       const srcName = rt.source === "selftest" || rt.source === "sidecar:selftest"
         ? "自检快照（非真实行情）" : textOr(rt.source, "侧车快照");
+      const st = rt.stats || {};
+      const noQuote = Number(st.no_quote_members || 0);
+      const unparsed = Number(st.unparsed_members || 0);
+      const extra = (noQuote > 0 ? " · 成分无行情 " + noQuote + " 只（不计入涨跌）" : "") +
+        (unparsed > 0 ? " · 代码未识别 " + unparsed + " 只" : "");
       sourceNote.textContent = "数据源：金字塔实时行情（" + srcName +
-        " · " + textOr(String(rt.quote_ts || ""), "—") + " · " + bwFixed(rt.age_seconds, 0) + " 秒前）";
+        " · " + textOr(String(rt.quote_ts || ""), "—") + " · " + bwFixed(rt.age_seconds, 0) + " 秒前）" + extra;
     } else if (rt.state === "stale" || rt.state === "invalid") {
       sourceNote.textContent = "数据源：通达信本地日线（实时源" +
         (rt.state === "stale" ? "停更 " + bwFixed(rt.age_seconds, 0) + " 秒" : "不可用") + "，已降级）";
@@ -4158,6 +4163,7 @@ function bwCardHtml(row) {
       '<span>下跌 <b class="down">' + counts.down + "</b></span>" +
       '<span class="sep">|</span>' +
       '<span>有效 <b>' + counts.traded + "</b> / 成员 " + counts.members + "</span>" +
+      (counts.missing ? '<span class="warn">无行情 ' + counts.missing + "（不计涨跌）</span>" : "") +
       (counts.suspended ? '<span>停牌 ' + counts.suspended + "</span>" : "") +
       (counts.no_prev ? '<span>无前收 ' + counts.no_prev + "</span>" : "") +
       (counts.st ? '<span>ST ' + counts.st + "</span>" : "") +

@@ -292,19 +292,24 @@ class SidecarFetchTest(unittest.TestCase):
         sidecar.PYRAMID_API = True
 
     def test_pct_scale_and_missing_fields(self):
-        self._install_api({"SH600000": -0.0196})
-        quotes, warnings = self.sidecar.fetch_quotes([("600000", "sh"), ("600519", "sh")])
-        self.assertEqual(len(quotes), 1)
+        self._install_api({"SH600000": -0.0196, "SH600519": 0.44})
+        quotes, warnings, detail = self.sidecar.fetch_quotes(
+            [("600000", "sh"), ("600519", "sh"), ("600001", "sh")]
+        )
+        self.assertEqual(len(quotes), 2)
         self.assertEqual(quotes[0]["pct"], -1.96)
+        self.assertEqual(quotes[1]["pct"], 44.0)  # 新股首日 +44% 属正常，不能被单位守卫误杀
         self.assertIsNone(quotes[0]["last"])
         self.assertIsNone(quotes[0]["prev_close"])
+        self.assertEqual(detail["no_quote"], ["600001"])
         self.assertTrue(any("1 只标的" in item for item in warnings))
         self.assertTrue(any("最新价" in item for item in warnings))
 
     def test_unit_guard_drops_suspicious_value(self):
         self._install_api({"SH600000": 1.5})  # 1.5 若是百分数→150%，必须丢弃
-        quotes, warnings = self.sidecar.fetch_quotes([("600000", "sh")])
+        quotes, warnings, detail = self.sidecar.fetch_quotes([("600000", "sh")])
         self.assertEqual(quotes, [])
+        self.assertEqual(detail["unit_dropped"], ["600000"])
         self.assertTrue(any("单位" in item for item in warnings))
 
     def test_index_proxy_uses_etf(self):
@@ -322,13 +327,27 @@ class SidecarFetchTest(unittest.TestCase):
     def test_members_from_pyramid_blocks(self):
         self._install_api({}, blocks={"上证50": ["SH600000", "SZ000001", "SH600000"], "沪深300": ["SH600519"]})
         warnings = []
-        members, block_warnings = self.sidecar.fetch_members(warnings)
-        warnings.extend(block_warnings)
+        info = self.sidecar.fetch_members(warnings)
+        members = info["members"]
         self.assertEqual(len(members), 3)  # 去重后 2 + 1
         first = [item for item in members if item["index_code"] == "000016"]
         self.assertEqual({item["member_code"] for item in first}, {"600000", "000001"})
         self.assertEqual({item["market"] for item in first}, {"sh", "sz"})
-        self.assertTrue(any("取不到成分" in item for item in warnings))
+        self.assertEqual(info["details"]["000016"]["block"], "上证50")
+        self.assertEqual(info["details"]["000016"]["count"], 2)
+        # 缺席的指数必须写明「试过哪些名字、各返回了什么」
+        miss = [item for item in warnings if "399006" in item]
+        self.assertEqual(len(miss), 1)
+        self.assertIn("创业板指", miss[0])
+        self.assertIn("返回 None", miss[0])
+
+    def test_member_code_unparsed_is_reported(self):
+        self._install_api({}, blocks={"深证100": ["399330.SZ", "SZ159901"]})
+        warnings = []
+        info = self.sidecar.fetch_members(warnings)
+        self.assertEqual(info["unparsed"], ["399330.SZ"])
+        self.assertEqual([item["member_code"] for item in info["members"]], ["159901"])
+        self.assertTrue(any("无法归一" in item for item in warnings))
 
     def test_publish_once_end_to_end(self):
         self._install_api(
@@ -347,6 +366,11 @@ class SidecarFetchTest(unittest.TestCase):
         snapshot = json.loads((self.repo / "run" / "quote_snapshot.json").read_text(encoding="utf-8"))
         self.assertEqual(snapshot["source"], "pyramid:pythonapi")
         self.assertTrue(snapshot["warnings"])
+        self.assertEqual(snapshot["stats"]["members"], 2)
+        self.assertEqual(snapshot["stats"]["unique_members"], 2)
+        self.assertEqual(snapshot["stats"]["member_quotes"], 2)
+        self.assertEqual(snapshot["stats"]["no_quote_members"], 0)
+        self.assertEqual(snapshot["stats"]["unparsed_members"], 0)
         codes = {item["code"] for item in snapshot["quotes"]}
         self.assertTrue({"1000016", "1000300", "1000688", "1000905", "0399006", "0399330"} <= codes)
 
@@ -358,6 +382,41 @@ class SidecarFetchTest(unittest.TestCase):
             self.assertEqual(loaded["stats"]["indices"], 6)
             self.assertEqual(len(loaded["members"]["000300"]), 1)
             self.assertTrue(loaded["warnings"])
+
+    def test_publish_marks_no_quote_members(self):
+        """成分股没行情不能从分母里消失：快照 stats 与页面用的 counts.missing 都要有数。"""
+        self._install_api(
+            {
+                "SH000016": 0.012, "SH000300": 0.0076, "SH000688": -0.0265,
+                "SH000905": -0.0102, "SZ399006": 0.0042, "SZ399330": 0.0018,
+                "SH600000": -0.0196,
+            },
+            blocks={"上证50": ["SH600000", "SH600999"]},  # 600999 无行情
+        )
+        log = self.sidecar.Logger(str(self.repo / "logs" / "q.log"))
+        bridge = self.sidecar._load_bridge(str(self.repo))
+        self.sidecar.publish_once(str(self.repo), bridge, log, sqlite=True)
+        snapshot = json.loads((self.repo / "run" / "quote_snapshot.json").read_text(encoding="utf-8"))
+        self.assertEqual(snapshot["stats"]["members"], 2)
+        self.assertEqual(snapshot["stats"]["member_quotes"], 1)
+        self.assertEqual(snapshot["stats"]["no_quote_members"], 1)
+
+        from readside import quote_source
+
+        loaded = quote_source.load(path=self.repo / "run" / "quote_snapshot.json")
+        self.assertEqual(loaded["stats"]["no_quote_members"], 1)
+        self.assertEqual(loaded["stats"]["member_quotes"], 1)
+
+    def test_logger_writes_single_channel(self):
+        """同一行只能写一次：不能再调金字塔 log_debug_info 往同一个文件追加（会重复+乱码）。"""
+        calls = []
+        self._install_api({})
+        self.sidecar._API["log_debug_info"] = lambda path, text: calls.append((path, text))
+        log = self.sidecar.Logger(str(self.repo / "logs" / "single.log"))
+        log.write("repo   = D:\\juejintdx")
+        text = (self.repo / "logs" / "single.log").read_text(encoding="utf-8")
+        self.assertEqual(len([line for line in text.splitlines() if line.strip()]), 1)
+        self.assertEqual(calls, [])
 
     def test_publish_without_api_raises(self):
         self.sidecar._API = {}
