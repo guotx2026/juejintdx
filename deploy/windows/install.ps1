@@ -302,6 +302,7 @@ function Install-SourceCode {
         "main.py", "state_store.py", "signals.py", "tdx_blocks.py", "pb_compat.py",
         "security_names.py", "pool_ops.py", "auto_picks.py",
         "console.py", "trade_stats.py", "requirements-web.txt", "README.md",
+        "start_strategy.bat",
         "scripts", "readside", "web", "vendor", "docs", "deploy", "tests"
     )
     $copied = 0

@@ -20,6 +20,7 @@
 - [1. 停止策略并备份数据库](#1-停止策略并备份数据库)
 - [2. 安装 / 更新 D:\juejintdx 的代码（不写 C 盘）](#2-安装--更新-djuejintdx-的代码不写-c-盘)
 - [3. 重启策略](#3-重启策略)
+  - [3.4 双击 start_strategy.bat（可选）](#34-双击-start_strategybat可选)
 - [4. 验证新字段开始落库](#4-验证新字段开始落库)
 - [5. 执行 migration 建 cash_flows](#5-执行-migration-建-cash_flows)
 - [6. 录入历史出入金并写每日核对标记](#6-录入历史出入金并写每日核对标记)
@@ -77,7 +78,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1
 **脚本行为**：
 
 1. 校验目标目录不在 C 盘源目录内；每次写操作前都做只读校验。
-2. 复制代码：`main.py`、`state_store.py`、`signals.py`、`tdx_blocks.py`、`pb_compat.py`、`security_names.py`、`pool_ops.py`、`auto_picks.py`、`console.py`、`trade_stats.py`、`scripts/`、`readside/`、`web/`、`vendor/`、`docs/`、`deploy/`、`requirements-web.txt`。
+2. 复制代码：`main.py`、`state_store.py`、`signals.py`、`tdx_blocks.py`、`pb_compat.py`、`security_names.py`、`pool_ops.py`、`auto_picks.py`、`console.py`、`trade_stats.py`、`start_strategy.bat`、`scripts/`、`readside/`、`web/`、`vendor/`、`docs/`、`deploy/`、`requirements-web.txt`。
 3. 复制 `trader_state.db` 及存在的 `-wal`/`-shm`：复制前打印源/目标并确认；默认不覆盖 D 盘已有库；复制后执行 `PRAGMA integrity_check`，不通过即停。
 4. 建 `D:\juejintdx\.venv-web` 并 `pip install -r requirements-web.txt`；离线用 `-SkipWebDeps` 跳过。
 5. 生成 `start_web.bat`（设置 `TRADER_STATE_DB`、`WEB_PORT`、`START_OPEN_BROWSER`，调用 `scripts\run_web.py`，端口就绪后自动打开浏览器，见 7.2.1）和 `启动策略.txt`。服务器 / 计划任务场景加 `-NoBrowser` 生成「不自动打开」的版本。
@@ -680,6 +681,9 @@ Set-Location $STRAT_DIR
 python main.py
 ```
 
+> 裸 `python main.py` 没有互斥保护，两个窗口同时跑就会双实例。需要命令行启动时优先用
+> `start_strategy.bat`（带心跳互斥、文件一致性检查、日志），见 3.4。
+
 **预期输出**：
 
 - 控制台打印 `使用 token: ...`、账户信息（如果配置了 `account.local`），没有 traceback。
@@ -722,6 +726,89 @@ status    = ('{"strategy_id": "...", "account_masked": "...", "mode": "live", "s
 - `heartbeat` 为空或很旧：策略没跑、定时器未启用（回测模式不支持 `timer`）、或 `UI_EXPORT=0`。看控制台是否有 `未启用界面定时刷新` 事件。
 - `strategy_status` 为空：`UI_EXPORT=0` 或初始化阶段写库失败；查 `meta.write_degraded`（见 4.3）。
 - 进程存在但心跳不动：检查终端是否登录、策略是否被暂停；不要用“再启动一个”来解决。
+
+### 3.4 双击 start_strategy.bat（可选）
+
+**先给结论：不能脱离终端。** 仿真/实盘下 `run()` 会连本机掘金终端服务（SDK 的 `serv_addr` 默认本地，
+连不上时报 `1001 无法连接到终端服务`），所以终端必须保持运行并已登录。这个 bat 只替代
+「每天在终端里点一次启动」，不替代终端本身。
+
+**适用前提（缺一不可）**：
+
+- 终端已登录，且终端里存在 `STRATEGY_ID`（`52663679-e353-11f1-b36a-00090faa0001`）对应的策略；
+- `main.py` 的 `MODE='live'`，`UI_EXPORT` 不是 `0`；
+- `token.local`（或 `GM_TOKEN`）可用；
+- 如果用 `account.local`，里面的账户必须与终端【策略设置】关联的账户一致，否则两种启动方式下的单会落到不同账户。
+
+**用法**：
+
+```bat
+D:\juejintdx\start_strategy.bat                   :: 检查 + 启动
+D:\juejintdx\start_strategy.bat -DryRun           :: 只做检查，不启动
+D:\juejintdx\start_strategy.bat -Sync             :: main.py 与终端副本不一致时自动同步
+D:\juejintdx\start_strategy.bat -Force            :: 跳过进程扫描/读库失败的拦截（不放行心跳）
+D:\juejintdx\start_strategy.bat -Python "C:\Users\guotx\AppData\Local\Programs\Python\Python312\python.exe"
+D:\juejintdx\start_strategy.bat -RegisterTask     :: 注册工作日 09:10 计划任务（默认不注册）
+```
+
+`set START_STRATEGY_DRYRUN=1` 等价 `-DryRun`；`set STRATEGY_PYTHON=...` 等价 `-Python`。
+检查逻辑在 `scripts\strategy_launcher.py`，bat 只负责解析参数、设环境变量、跳转分支。
+
+**启动前检查顺序**（任何一项 BLOCK 都不会启动）：
+
+1. **解释器与模式**：用目标 Python 执行 `import gm, google.protobuf`，再 `py_compile main.py`；失败退出码 4。
+   `main.py` 的 `MODE` 不是 `live` 时直接拒绝（回测不在交易机常驻）。
+2. **UI_EXPORT**：为 `0/false/off/no` 时直接拒绝——这种配置下策略不写心跳，互斥检查失效。
+3. **心跳互斥**：见下。
+4. **进程扫描**：`Get-CimInstance Win32_Process` 找命令行里带 `main.py` 且路径含 `juejintdx` / `.emgm3` /
+   `multi_pool_trader` 的 python 进程。终端内嵌解释器可能看不到 `main.py`，所以它只是补充证据。
+5. **文件一致性**：`main.py` 与 `%USERPROFILE%\.emgm3\projects\<STRATEGY_ID>\main.py` 的 SHA256；
+   不一致时退出码 3，加 `-Sync` 才会复制（旧文件备份成 `main.py.bak-<时间戳>`）。
+6. **token / 账户**：缺 token 拒绝；缺账户只告警（用终端默认账户）。
+
+**心跳互斥原理**：
+
+- `main.py` 的 `ui_refresh` 定时器每 3 秒写一次 `meta.heartbeat`（`init` 里也会立即写一次），
+  所以 180 秒内出现过心跳就说明有实例活着。
+- 不只查 `D:\juejintdx\trader_state.db`，还会查 `TRADER_STATE_DB` 指向的库、`.emgm3\projects\*\trader_state.db`、
+  C 盘旧目录的库。终端复制的策略在没设环境变量时会写到 `.emgm3` 自己的库，只查一个库会漏判成“没人在跑”。
+- 心跳检查**不接受 `-Force`**：宁可等 3 分钟，也不允许两个进程同时下单。刚崩溃想立刻重启时，
+  用终端启动（终端自己知道该策略已停止），不要硬闯。
+- 局限：`UI_EXPORT=0` 的旧进程不写心跳（已用第 2 项拦掉），终端内嵌解释器的进程可能扫不到（第 4 项只是补充）。
+  极端情况下仍有漏判可能，所以“不确定时用终端启动”始终是最稳的做法。
+
+**双实例会造成什么后果**（这也是必须先做互斥的原因）：
+
+- 两个进程拿同一个 `strategy_id`、同一个账户各自算信号：同一根 bar 可能各下一张买单，仓位翻倍；
+  卖出同理，T+1 下当天卖不掉的部分第二天继续错。
+- 同时写 `trader_state.db`：`positions` 快照、`trades`、`events`、`equity` 互相覆盖，
+  资金曲线出现重复或错日；WAL + `busy_timeout=8s` 也可能报 `database is locked`。
+- `context` 里的卖出冷却（`REENTRY_COOLDOWN_SECONDS`）、当日买入计数（T+1）都是进程内内存：
+  两份状态各自为政，冷却等于没有。
+- 15:05 权益定格两边都写，`equity` 的 `updated_at` 来回跳，验收第 7 项一定不过。
+- 终端只认自己那一个策略状态：在终端里点「停止」只停掉终端起的那个，命令行起的仍在下单，容易误判“已经停了”。
+
+**什么时候必须（或只能用）终端启动**：
+
+- 第一次在终端建策略、改【策略设置】、改账户关联或资金分配；
+- 升级代码后第一次启动（终端要重新加载 `main.py`，必要时配合 `-Sync`）；
+- `UI_EXPORT=0`、或不确定是否有实例在跑；
+- 需要在终端里看日志、手动干预、盘中临时停策略；
+- 回测（不要在交易机后台跑回测，容易和实盘抢行情/账户）。
+
+**日志与退出**：输出同时写窗口和 `D:\juejintdx\logs\strategy-YYYYMMDD-HHMMSS.log`，
+每次启动前的检查结果另写到 `logs\preflight-last.log`（计划任务下没有窗口时靠它定位）；
+非 0 退出码会 `pause` 保留错误（计划任务用 `-Scheduled` 不加 pause）。
+退出码：`2` 拒绝启动（已有实例/环境不满足），`3` 文件不一致，`4` 解释器或依赖不可用。
+
+**计划任务**：`-RegisterTask` 注册名为 `juejintdx-strategy` 的任务，周一到周五 09:10 运行本脚本
+（`schtasks /SC WEEKLY /D MON,TUE,WED,THU,FRI`）。它不跳过法定节假日，节假日会连上终端但不下单；
+任务以当前用户、仅在登录时运行，所以终端同样要保持登录。终端没启动/没登录时任务仍会拉起策略，
+但 `run()` 会以 `1001 无法连接到终端服务` 退出，`logs\strategy-*.log` 里有记录；这种情况改用终端启动。删除：
+
+```bat
+schtasks /Delete /TN "juejintdx-strategy" /F
+```
 
 ---
 
