@@ -262,9 +262,24 @@ def check_runtime(base):
         env["PYTHONPATH"] = str(vendor) + (
             os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
         )
-    code = (
-        "import sys, gm, google.protobuf as p;"
-        "print('%s|%s|%s' % (sys.version.split()[0], gm.__version__, p.__version__))"
+    # 只把「import 失败」当不可用：gm 包没有 __version__，版本号一律走 importlib.metadata，
+    # 取不到就写 unknown，绝不因为版本号取不到而判失败。
+    code = "\n".join(
+        [
+            "import sys",
+            "import importlib.metadata as md",
+            "import gm",
+            "import gm.api",
+            "import google.protobuf",
+            "",
+            "def _ver(name):",
+            "    try:",
+            "        return md.version(name)",
+            "    except Exception:",
+            "        return 'unknown'",
+            "",
+            "print('VERSION|%s|%s|%s' % (sys.version.split()[0], _ver('gm'), _ver('protobuf')))",
+        ]
     )
     try:
         result = subprocess.run(
@@ -281,19 +296,19 @@ def check_runtime(base):
         say("BLOCK", "无法调用解释器 %s：%s" % (py, exc))
         return 4
     if result.returncode != 0:
-        say("BLOCK", "当前解释器无法 import gm / google.protobuf：%s" % py)
+        say("BLOCK", "当前解释器无法 import gm / gm.api / google.protobuf：%s" % py)
         detail = (result.stderr or result.stdout or "").strip().splitlines()
         for line in detail[-6:]:
             say("", "        " + line)
         say("INFO", "确认该 Python 已装 gm、protobuf 为 3.20.x；见 docs/ops/deploy-v0.1.md 0.5")
         return 4
-    lines = [line for line in (result.stdout or "").splitlines() if line.count("|") >= 2]
+    lines = [line for line in (result.stdout or "").splitlines() if line.startswith("VERSION|")]
     if lines:
-        version, gm_version, pb_version = lines[-1].rsplit("|", 2)
+        version, gm_version, pb_version = lines[-1][len("VERSION|"):].split("|", 2)
         say("OK", "解释器 %s" % py)
         say("OK", "Python %s / gm %s / protobuf %s" % (version, gm_version, pb_version))
     else:
-        say("OK", "解释器 %s（版本信息未解析）" % py)
+        say("WARN", "解释器 %s 可用，但版本信息未解析（不影响启动）" % py)
 
     compile_result = subprocess.run(
         [py, "-m", "py_compile", str(base / "main.py")],

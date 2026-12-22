@@ -7,11 +7,11 @@ set "STRATEGY_DIR=%CD%"
 set "LAUNCHER=%STRATEGY_DIR%\scripts\strategy_launcher.py"
 set "TASK_NAME=juejintdx-strategy"
 
-rem ==================== 可配置项 ====================
-rem 解释器：优先命令行 -Python，其次已有环境变量，最后是本机默认路径
+rem ==================== configurable ====================
+rem Python: -Python argument > STRATEGY_PYTHON env > default path below
 if not defined STRATEGY_PYTHON set "STRATEGY_PYTHON=C:\Users\guotx\AppData\Local\Programs\Python\Python312\python.exe"
 
-rem ==================== 开关默认值 ====================
+rem ==================== option defaults ====================
 set "OPT_SYNC="
 set "OPT_FORCE="
 set "OPT_REGISTER=0"
@@ -19,7 +19,7 @@ set "OPT_SCHEDULED=0"
 set "OPT_DRYRUN=0"
 if /i "%START_STRATEGY_DRYRUN%"=="1" set "OPT_DRYRUN=1"
 
-rem ==================== 参数解析 ====================
+rem ==================== parse arguments ====================
 :parse_args
 if "%~1"=="" goto args_done
 if /i "%~1"=="-Sync" goto arg_sync
@@ -31,8 +31,8 @@ if /i "%~1"=="-Python" goto arg_python
 if /i "%~1"=="/?" goto usage
 if /i "%~1"=="-h" goto usage
 if /i "%~1"=="--help" goto usage
-echo [ERROR] 未知参数：%~1
-echo [HINT] 可用参数：-Sync -Force -DryRun -Python PATH -RegisterTask
+echo [ERROR] Unknown argument: %~1
+echo [HINT] Options: -Sync -Force -DryRun -Python PATH -RegisterTask
 if not "%OPT_SCHEDULED%"=="1" pause
 exit /b 4
 
@@ -69,11 +69,11 @@ shift
 goto parse_args
 
 :python_value_missing
-echo [ERROR] -Python 后面要跟解释器完整路径，例如 -Python "C:\Python312\python.exe"
+echo [ERROR] -Python needs a full path, e.g. -Python "C:\Python312\python.exe"
 if not "%OPT_SCHEDULED%"=="1" pause
 exit /b 4
 
-rem ==================== 环境 ====================
+rem ==================== environment ====================
 :args_done
 if not defined TRADER_STATE_DB set "TRADER_STATE_DB=%STRATEGY_DIR%\trader_state.db"
 set "PYTHONIOENCODING=utf-8"
@@ -81,9 +81,9 @@ set "PYTHONUNBUFFERED=1"
 
 echo ============================================================
 echo  juejintdx strategy
-echo  目录  : %STRATEGY_DIR%
-echo  解释器: %STRATEGY_PYTHON%
-echo  状态库: %TRADER_STATE_DB%
+echo  dir : %STRATEGY_DIR%
+echo  py  : %STRATEGY_PYTHON%
+echo  db  : %TRADER_STATE_DB%
 echo ============================================================
 
 if not exist "%STRATEGY_PYTHON%" goto python_missing
@@ -91,72 +91,72 @@ if not exist "%LAUNCHER%" goto launcher_missing
 
 if "%OPT_REGISTER%"=="1" goto register_task
 
-rem ==================== 启动前检查（互斥 / 一致性 / 环境） ====================
+rem ==================== preflight (mutex / file hash / env) ====================
 "%STRATEGY_PYTHON%" -u "%LAUNCHER%" preflight --log "%STRATEGY_DIR%\logs\preflight-last.log" %OPT_SYNC% %OPT_FORCE%
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="0" goto preflight_failed
 
 if "%OPT_DRYRUN%"=="1" goto dryrun_done
 
-rem ==================== 启动策略（窗口可见 + 同时写日志） ====================
-echo [INFO] 启动 main.py；停止按 Ctrl+C 或关闭本窗口
+rem ==================== start strategy (console + log file) ====================
+echo [INFO] Starting main.py; press Ctrl+C or close this window to stop
 "%STRATEGY_PYTHON%" -u "%LAUNCHER%" run
 set "RC=%ERRORLEVEL%"
-echo [INFO] 策略进程已退出，代码 %RC%
+echo [INFO] main.py exited with code %RC%
 if "%RC%"=="0" goto run_done
-echo [ERROR] 异常退出（代码 %RC%），窗口保留便于查看；日志目录 %STRATEGY_DIR%\logs
+echo [ERROR] Abnormal exit (code %RC%); window kept. Logs: %STRATEGY_DIR%\logs
 if not "%OPT_SCHEDULED%"=="1" pause
 :run_done
 exit /b %RC%
 
-rem ==================== 分支 ====================
+rem ==================== branches ====================
 :python_missing
-echo [ERROR] 找不到 Python 解释器：%STRATEGY_PYTHON%
-echo [HINT] 用 -Python "C:\path\python.exe" 指定，或先设置 STRATEGY_PYTHON 环境变量
+echo [ERROR] Python not found: %STRATEGY_PYTHON%
+echo [HINT] Use -Python "C:\path\python.exe" or set STRATEGY_PYTHON
 if not "%OPT_SCHEDULED%"=="1" pause
 exit /b 4
 
 :launcher_missing
-echo [ERROR] 缺少检查脚本：%LAUNCHER%
-echo [HINT] 重新执行 deploy\windows\install.ps1，或从仓库复制 scripts\strategy_launcher.py
+echo [ERROR] Missing launcher script: %LAUNCHER%
+echo [HINT] Re-run deploy\windows\install.ps1, or copy scripts\strategy_launcher.py
 if not "%OPT_SCHEDULED%"=="1" pause
 exit /b 4
 
 :preflight_failed
-echo [ERROR] 启动前检查未通过（退出码 %RC%），未启动策略
-if "%RC%"=="2" echo [HINT] 看上面的 BLOCK 行：已有实例在运行 / UI_EXPORT=0 / 缺 token / 读库失败
-if "%RC%"=="3" echo [HINT] main.py 与终端副本不一致：关闭终端里的策略后加 -Sync 重新运行
-if "%RC%"=="4" echo [HINT] 解释器或依赖不可用：检查 -Python 路径、gm 与 protobuf 3.20.x
+echo [ERROR] Preflight failed (exit %RC%); strategy NOT started
+if "%RC%"=="2" echo [HINT] See BLOCK lines above: another instance / UI_EXPORT=0 / missing token / unreadable db
+if "%RC%"=="3" echo [HINT] main.py differs from terminal copy: stop the terminal strategy, then rerun with -Sync
+if "%RC%"=="4" echo [HINT] Interpreter or dependency problem: check -Python path, gm and protobuf 3.20.x
 if not "%OPT_SCHEDULED%"=="1" pause
 exit /b %RC%
 
 :dryrun_done
-echo [DRYRUN] 只做检查，不启动策略（取消：set START_STRATEGY_DRYRUN=）
+echo [DRYRUN] Checks only, strategy NOT started (clear with: set START_STRATEGY_DRYRUN=)
 if not "%OPT_SCHEDULED%"=="1" pause
 exit /b 0
 
 :register_task
-echo [INFO] 注册计划任务 %TASK_NAME%：工作日 09:10 运行本脚本
+echo [INFO] Registering task %TASK_NAME%: weekdays 09:10
 schtasks /Create /F /SC WEEKLY /D MON,TUE,WED,THU,FRI /ST 09:10 /TN "%TASK_NAME%" /TR "\"%STRATEGY_DIR%\start_strategy.bat\" -Scheduled"
 if errorlevel 1 goto register_failed
-echo [OK] 已注册。查看：schtasks /Query /TN "%TASK_NAME%"
-echo [INFO] 只按周一到周五触发，不跳过法定节假日；节假日策略会连上终端但不下单
-echo [INFO] 删除：schtasks /Delete /TN "%TASK_NAME%" /F
-echo [INFO] 本次只注册，不启动策略
+echo [OK] Registered. Query: schtasks /Query /TN "%TASK_NAME%"
+echo [INFO] Trigger runs Mon-Fri only; public holidays are not skipped
+echo [INFO] Delete: schtasks /Delete /TN "%TASK_NAME%" /F
+echo [INFO] Registration only; strategy NOT started now
 if not "%OPT_SCHEDULED%"=="1" pause
 exit /b 0
 
 :register_failed
-echo [ERROR] 注册计划任务失败：可能需要管理员权限，或同名任务被占用
+echo [ERROR] Failed to register the scheduled task: admin rights needed, or task name is locked
 if not "%OPT_SCHEDULED%"=="1" pause
 exit /b 2
 
 :usage
-echo 用法：start_strategy.bat [选项]
-echo   -Sync          main.py 与终端项目副本不一致时自动复制过去（旧文件留 .bak-时间戳）
-echo   -Force         跳过进程扫描和读库失败的拦截（心跳检查永不放行）
-echo   -DryRun        只做检查，不启动策略（等价 set START_STRATEGY_DRYRUN=1）
-echo   -Python PATH   指定解释器，默认 %STRATEGY_PYTHON%
-echo   -RegisterTask  注册工作日 09:10 的计划任务，默认不注册
-echo   -Scheduled     计划任务内部使用：不 pause
+echo Usage: start_strategy.bat [options]
+echo   -Sync         copy main.py to the terminal project dir when hash differs (old file kept as .bak-stamp)
+echo   -Force        skip process-scan / unreadable-db blocks (heartbeat check is never bypassed)
+echo   -DryRun       checks only, do not start (same as set START_STRATEGY_DRYRUN=1)
+echo   -Python PATH  interpreter path, default %STRATEGY_PYTHON%
+echo   -RegisterTask register a weekday 09:10 scheduled task (off by default)
+echo   -Scheduled    used by the scheduled task: no pause
 exit /b 0
