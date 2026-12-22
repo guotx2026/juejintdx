@@ -17,6 +17,8 @@
 | `auto_picks.py` | 自动选股接入：工作台五级漏斗（HXCB→HLCH→SLCH→GZCH）+ ZTHC 旧链路，写入 `stock_picks`，算前向收益与漏斗转化率 |
 | `scripts/pick_stats.py` | 自动选股 CLI：`import / refresh / stats / feed`，见 [接入说明](docs/integration/auto-picks.md) |
 | `scripts/diagnose_auto_picks.py` | 自动选股只读诊断：ZTHC 未更新、5 分钟/日线数据滞后，见 [接入说明](docs/integration/auto-picks.md) §7 |
+| `readside/breadth.py` | 市场温度：指数涨跌幅 × 成分股涨跌家数的冰点/沸点判定（只读 TDX 日线，只写 `config/`） |
+| `scripts/breadth_cli.py` | 市场温度 CLI：`scan / show / diagnose`，见 [接入说明](docs/integration/breadth-monitor.md) |
 | `signals.py` | 均线类信号纯函数（MA、金叉、死叉、MA30 向上） |
 | `tdx_blocks.py` | 通达信板块文件解析（blocknew 目录下的 .blk → 标的代码） |
 | `token.local.example` | token 配置模板，复制为 `token.local` 后填入 |

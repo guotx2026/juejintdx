@@ -487,6 +487,87 @@
   .kpi-grid.data-stale{opacity:.82}
   .kpi-grid.data-expired{opacity:.55;filter:saturate(.6)}
   .panel.data-expired{opacity:.6}
+
+  /* ---------- 市场温度（冰点 / 沸点） ---------- */
+  .bw-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+  .bw-summary{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}
+  .bw-stat{
+    position:relative;background:linear-gradient(180deg,rgba(21,30,43,.9),rgba(17,24,34,.92));
+    border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px;overflow:hidden
+  }
+  .bw-stat::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--line-strong)}
+  .bw-stat.ice::before{background:linear-gradient(180deg,#3b9eff,#1e5fa8)}
+  .bw-stat.boil::before{background:linear-gradient(180deg,#f6465d,#a11f30)}
+  .bw-stat.normal::before{background:var(--ok)}
+  .bw-stat .lbl{font-size:11px;color:var(--muted);letter-spacing:.5px}
+  .bw-stat .val{font-size:23px;font-weight:700;margin-top:6px;letter-spacing:-.4px}
+  .bw-stat .sub{font-size:10.5px;color:var(--dim);margin-top:3px}
+  .bw-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:14px}
+  .bw-card{
+    position:relative;border:1px solid var(--line);border-radius:var(--radius-sm);
+    background:linear-gradient(180deg,rgba(21,30,43,.86),rgba(17,24,34,.92));
+    padding:12px 13px 11px;overflow:hidden
+  }
+  .bw-card::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--line-strong)}
+  .bw-card.ice{border-color:rgba(59,158,255,.4);border-left-style:dashed}
+  .bw-card.ice::before{background:linear-gradient(180deg,#3b9eff,#1e5fa8)}
+  .bw-card.boil{border-color:rgba(246,70,93,.45)}
+  .bw-card.boil::before{background:linear-gradient(180deg,#f6465d,#a11f30)}
+  .bw-card.normal::before{background:var(--line-strong)}
+  .bw-card.unknown{opacity:.86;border-style:dashed}
+  .bw-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+  .bw-name{font-size:15px;font-weight:700;letter-spacing:.2px}
+  .bw-code{font-size:10.5px;color:var(--dim);margin-left:7px;font-family:var(--mono);letter-spacing:0}
+  .bw-sub{font-size:10.5px;color:var(--dim);margin-top:3px}
+  .bw-right{text-align:right;white-space:nowrap}
+  .bw-pct{font-size:22px;font-weight:800;letter-spacing:-.5px;font-family:var(--mono)}
+  .bw-badge{
+    display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:800;
+    padding:3px 9px;border-radius:6px;border:1px solid;letter-spacing:.8px;margin-top:4px
+  }
+  .bw-badge.ice{color:#a8d8ff;border-style:dashed;border-color:rgba(59,158,255,.65);background:rgba(59,158,255,.14)}
+  .bw-badge.boil{color:#ffd3da;border-color:rgba(246,70,93,.75);background:rgba(246,70,93,.26);box-shadow:0 0 14px rgba(246,70,93,.2)}
+  .bw-badge.normal{color:var(--muted);border-color:var(--line-strong);background:rgba(255,255,255,.02)}
+  .bw-badge.unknown{color:var(--dim);border-style:dotted;border-color:var(--line-strong);background:transparent}
+  .bw-bar{display:flex;height:9px;border-radius:5px;overflow:hidden;margin:10px 0 7px;background:#1b2534}
+  .bw-bar i{display:block;height:100%;min-width:0}
+  .bw-bar .seg-up{background:var(--up)}
+  .bw-bar .seg-flat{background:#3b4a5e}
+  .bw-bar .seg-down{background:var(--down)}
+  .bw-bar-empty{height:9px;border-radius:5px;background:repeating-linear-gradient(90deg,#1b2534 0 6px,transparent 6px 12px);margin:10px 0 7px}
+  .bw-counts{display:flex;gap:11px;font-size:11px;color:var(--muted);flex-wrap:wrap;align-items:center}
+  .bw-counts b{font-family:var(--mono);font-size:12.5px;font-weight:700}
+  .bw-counts .sep{color:var(--line-strong)}
+  .bw-cond{margin-top:8px;font-size:11px;line-height:1.65;color:var(--muted)}
+  .bw-cond-line{display:flex;gap:6px;align-items:baseline}
+  .bw-cond-line .tag{
+    flex:0 0 auto;font-size:9.5px;padding:1px 5px;border-radius:4px;
+    border:1px solid var(--line-strong);color:var(--dim);letter-spacing:.4px
+  }
+  .bw-cond-line .tag.hit{color:#ffd76a;border-color:rgba(240,185,11,.45);background:rgba(240,185,11,.1)}
+  .bw-cond-line .tag.miss{color:var(--dim)}
+  .bw-cond-line .txt b{font-family:var(--mono);font-weight:600;color:var(--text)}
+  .bw-cond-line.hit .txt{color:#ffe1a8}
+  .bw-meta{margin-top:8px;padding-top:7px;border-top:1px dashed var(--line-soft);font-size:10.5px;color:var(--dim);display:flex;gap:12px;flex-wrap:wrap}
+  .bw-meta .etf b{font-family:var(--mono);color:var(--muted)}
+  .bw-form{width:100%;border-collapse:collapse;font-size:11.5px}
+  .bw-form th,.bw-form td{padding:7px 8px;border-bottom:1px solid var(--line-soft);text-align:center;white-space:nowrap}
+  .bw-form th{font-size:10.5px;color:var(--dim);font-weight:600;line-height:1.4}
+  .bw-form td.l{text-align:left}
+  .bw-form input[type=number]{
+    width:74px;background:var(--bg-soft);border:1px solid var(--line-strong);color:var(--text);
+    border-radius:6px;padding:4px 6px;font-family:var(--mono);font-size:11.5px;text-align:right
+  }
+  .bw-form input[type=number]:focus{outline:none;border-color:var(--amber)}
+  .bw-form input.invalid{border-color:var(--up);background:rgba(246,70,93,.08)}
+  .bw-form .colsep{border-left:1px solid var(--line-soft)}
+  .bw-tip{font-size:11px;color:var(--dim);line-height:1.7;padding:10px 14px;border-top:1px solid var(--line-soft)}
+  .bw-hist{width:100%;border-collapse:collapse;font-size:11.5px}
+  .bw-hist th,.bw-hist td{padding:7px 10px;border-bottom:1px solid var(--line-soft);white-space:nowrap}
+  .bw-hist th{font-size:10.5px;color:var(--dim);font-weight:600;text-align:left}
+  .bw-hist td.num{text-align:right;font-family:var(--mono)}
+  @media (max-width:1100px){.bw-list{grid-template-columns:1fr}}
+  @media (max-width:760px){.bw-summary{grid-template-columns:repeat(2,1fr)}}
 </style>
 </head>
 <body>
@@ -504,6 +585,7 @@
       <button class="tab-btn" data-tab="equity" role="tab" aria-selected="false"><span class="tab-dot"></span>资金曲线</button>
       <button class="tab-btn" data-tab="status" role="tab" aria-selected="false"><span class="tab-dot"></span>策略状态</button>
       <button class="tab-btn" data-tab="picks" role="tab" aria-selected="false"><span class="tab-dot"></span>选股</button>
+      <button class="tab-btn" data-tab="breadth" role="tab" aria-selected="false"><span class="tab-dot"></span>市场温度</button>
     </nav>
     <div class="top-actions">
       <div class="status-pill ok" id="topStatus"><i></i><span id="topStatusText">连接中</span></div>
@@ -952,6 +1034,116 @@
         </div>
       </div>
     </section>
+
+    <!-- ================= 场景 E：市场温度（冰点 / 沸点） ================= -->
+    <section class="tab-panel" id="tab-breadth" role="tabpanel">
+      <div class="section-head">
+        <div>
+          <div class="section-title"><span class="bar"></span>市场温度 · 冰点 / 沸点</div>
+          <div class="section-sub">指数涨跌幅 + 成分股涨跌家数 双条件同时满足才触发 · 6 个指数对应关注清单里的 9 只 ETF · 数据源：通达信本地日线（只读，不写状态库）</div>
+        </div>
+        <div class="section-head-right">
+          <div>数据日期 <span class="num" id="bwDataDate">—</span> · 采集 <span class="num" id="bwCollectedAt">—</span></div>
+          <div class="bw-actions" style="margin-top:6px">
+            <span class="fresh-badge" id="bwFreshBadge"><i></i><span id="bwFreshText">—</span></span>
+            <button class="ghost-btn" id="bwRefresh">重新采集</button>
+            <span class="pick-sync" id="bwSyncState">—</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="pick-notice hidden" id="bwNotice"></div>
+
+      <div class="bw-summary" id="bwSummary">
+        <div class="bw-stat ice">
+          <div class="lbl">冰点指数</div>
+          <div class="val num" id="bwStatIce">—</div>
+          <div class="sub" id="bwStatIceSub">普跌 + 指数下跌</div>
+        </div>
+        <div class="bw-stat boil">
+          <div class="lbl">沸点指数</div>
+          <div class="val num" id="bwStatBoil">—</div>
+          <div class="sub" id="bwStatBoilSub">普涨 + 指数上涨</div>
+        </div>
+        <div class="bw-stat normal">
+          <div class="lbl">正常 / 数据缺失</div>
+          <div class="val num" id="bwStatNormal">—</div>
+          <div class="sub" id="bwStatNormalSub">未达到双向阈值</div>
+        </div>
+        <div class="bw-stat">
+          <div class="lbl">覆盖成分股</div>
+          <div class="val num" id="bwStatMembers">—</div>
+          <div class="sub" id="bwStatMembersSub">有效家数 / 总家数</div>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-bottom:14px">
+        <div class="panel-head">
+          <div class="panel-title">指数温度 <small id="bwListLabel">—</small></div>
+          <div class="dim" style="font-size:11px">占比条：上涨 / 平盘 / 下跌 · 阈值逐条标注命中或未中</div>
+        </div>
+        <div class="bw-list" id="bwList"></div>
+        <div class="empty-state hidden" id="bwEmpty">
+          <div class="big" id="bwEmptyTitle">还没有市场温度数据</div>
+          <div id="bwEmptyDesc">等待后台定时采集，或点右上角「重新采集」。</div>
+        </div>
+        <div class="panel-foot">
+          <span id="bwFootLeft">—</span>
+          <span>涨跌家数＝成分股当日收盘 vs 上一交易日收盘 · 停牌与无前收（新股）单列，不计入涨跌 · 红涨绿跌</span>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-bottom:14px">
+        <div class="panel-head">
+          <div class="panel-title">阈值设置 <small>按指数单独配置 · 只写 config/breadth.json</small></div>
+          <div class="bw-actions">
+            <button class="ghost-btn" id="bwSave">保存阈值</button>
+            <button class="ghost-btn" id="bwReset">填默认值</button>
+          </div>
+        </div>
+        <div class="table-scroll" style="max-height:none">
+          <table class="bw-form">
+            <thead>
+              <tr>
+                <th class="l">指数</th>
+                <th>冰点<br>下跌占比 ≥</th>
+                <th>冰点<br>指数涨跌 ≤</th>
+                <th>冰点<br>下跌家数 ≥</th>
+                <th class="colsep">沸点<br>上涨占比 ≥</th>
+                <th>沸点<br>指数涨跌 ≥</th>
+                <th>沸点<br>上涨家数 ≥</th>
+                <th class="colsep">启用</th>
+              </tr>
+            </thead>
+            <tbody id="bwFormBody"></tbody>
+          </table>
+        </div>
+        <div class="bw-tip" id="bwFormTip">占比单位 %，指数涨跌单位 %（例如 -1.5 表示跌 1.5%）；「家数」留空表示只按占比判断。两个状态都需要「涨跌家数」与「指数涨跌幅」同时满足。</div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">状态切换记录 <small>只记变化 · 同状态不重复</small></div>
+          <div class="dim" style="font-size:11px" id="bwHistMeta">—</div>
+        </div>
+        <div class="table-scroll">
+          <table class="bw-hist">
+            <thead>
+              <tr><th>时间</th><th>指数</th><th>变化</th><th>指数涨跌</th><th>上涨 / 平盘 / 下跌</th><th>说明</th></tr>
+            </thead>
+            <tbody id="bwHistBody"></tbody>
+          </table>
+          <div class="empty-state hidden" id="bwHistEmpty">
+            <div class="big">还没有状态切换</div>
+            <div>状态发生变化时才会记录一条，首次采集记为基线。</div>
+          </div>
+        </div>
+        <div class="panel-foot">
+          <span id="bwHistFoot">—</span>
+          <span>留痕文件：config/breadth_history.jsonl（独立于 trader_state.db，不影响策略写库）</span>
+        </div>
+      </div>
+    </section>
   </main>
 
   <footer>
@@ -1012,6 +1204,12 @@
    GET /api/stream            SSE: overview / positions / heartbeat
    POST /api/picks/refresh    打开选股页时触发一次导入（本机；60 秒节流 / 单飞）
                               → status: ok | cached | busy | skipped | error
+   GET /api/breadth           市场温度：indices[]（index_pct / counts / shares /
+                              conditions / thresholds / etfs / constituents）+
+                              summary / freshness / history / config
+   GET /api/breadth/config    阈值表单视图（含 defaults）
+   POST /api/breadth/config   保存阈值（本机；只写 config/breadth.json）
+   POST /api/breadth/refresh  立即采集一次（本机；10 秒节流 / 单飞）
    所有响应均可直接返回，或用 { "data": ... } 包裹；本页只读取契约字段，
    不猜测字段、不补造数值。
 
@@ -1088,7 +1286,12 @@ const state = {
   pickGroup: "month",
   pickHorizon: "1",
   pickToken: 0,
-  pickSyncing: false
+  pickSyncing: false,
+  breadth: null,
+  breadthAt: 0,
+  breadthError: "",
+  breadthSaving: false,
+  breadthTimer: null
 };
 
 /* ---------- 基础格式化 ---------- */
@@ -1286,28 +1489,33 @@ async function apiGet(path) {
   if (tolerated) state.degradedMessage = (body && body.message) || "只读数据暂不可用";
   return body || {};
 }
-async function apiPost(path) {
-  if (MOCK) return {};
+async function apiPost(path, body) {
+  if (MOCK) return mockPost(path, body);
   let res;
+  const init = {
+    method: "POST",
+    cache: "no-store",
+    headers: { "Accept": "application/json" }
+  };
+  if (body !== undefined && body !== null) {
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
   try {
-    res = await fetch(API_BASE + path, {
-      method: "POST",
-      cache: "no-store",
-      headers: { "Accept": "application/json" }
-    });
+    res = await fetch(API_BASE + path, init);
   } catch (err) {
     throw apiError("无法连接只读服务", 0, null);
   }
   const text = await res.text();
-  let body = null;
+  let parsed = null;
   if (text) {
-    try { body = JSON.parse(text); }
+    try { parsed = JSON.parse(text); }
     catch (err) { throw apiError("只读服务返回的不是合法 JSON", res.status, null); }
   }
   if (!res.ok) {
-    throw apiError((body && body.message) || ("HTTP " + res.status), res.status, body);
+    throw apiError((parsed && parsed.message) || ("HTTP " + res.status), res.status, parsed);
   }
-  return body || {};
+  return parsed || {};
 }
 function markServiceDown(message) {
   state.serviceDown = true;
@@ -2185,6 +2393,118 @@ function mockPickStatsBody(batch, groupBy) {
     data_ts: nowText(), degraded: ""
   };
 }
+function mockBreadthBody() {
+  const today = fmtDateTime(new Date()).slice(0, 10);
+  function row(code, name, pct, up, flat, down, suspended, noPrev, st, members, iceTh, boilTh, block) {
+    const traded = up + flat + down;
+    const status = pct <= iceTh.index_pct && down / traded * 100 >= iceTh.down_share_pct ? "ice"
+      : pct >= boilTh.index_pct && up / traded * 100 >= boilTh.up_share_pct ? "boil"
+      : members === 0 ? "unknown" : "normal";
+    const shares = traded ? { up: up / traded, flat: flat / traded, down: down / traded } : null;
+    function cond(key, label, actual, threshold, op, unit) {
+      return { key: key, label: label, actual: actual, threshold: threshold, op: op, unit: unit,
+        ok: actual === null ? false : (op === ">=" ? actual >= threshold : actual <= threshold) };
+    }
+    const iceConds = members === 0 ? [] : [
+      cond("down_share", "下跌占比", shares ? Math.round(shares.down * 1000) / 10 : null, iceTh.down_share_pct, ">=", "%"),
+      cond("index_pct", "指数涨跌", pct, iceTh.index_pct, "<=", "%")
+    ];
+    const boilConds = members === 0 ? [] : [
+      cond("up_share", "上涨占比", shares ? Math.round(shares.up * 1000) / 10 : null, boilTh.up_share_pct, ">=", "%"),
+      cond("index_pct", "指数涨跌", pct, boilTh.index_pct, ">=", "%")
+    ];
+    const note = status === "ice" ? "普跌：下跌占比 " + (shares ? (shares.down * 100).toFixed(1) : "—") + "% · 指数 " + bwPct(pct)
+      : status === "boil" ? "普涨：上涨占比 " + (shares ? (shares.up * 100).toFixed(1) : "—") + "% · 指数 " + bwPct(pct)
+      : status === "unknown" ? "成分股名单缺失（演示数据）"
+      : "未触发：指数 " + bwPct(pct) + " · 上涨 " + (shares ? (shares.up * 100).toFixed(1) : "—") + "% / 下跌 " + (shares ? (shares.down * 100).toFixed(1) : "—") + "%";
+    return {
+      code: code, name: name, market: code.slice(0, 1) === "3" ? "sz" : "sh", enabled: true,
+      status: status, status_label: BW_STATUS_TEXT[status], status_note: note,
+      index_pct: pct, index_close: null, bar_date: today, index_source: "index",
+      counts: members ? { up: up, down: down, flat: flat, traded: traded, suspended: suspended, no_prev: noPrev, missing: 0, st: st, members: members } : null,
+      shares: shares,
+      thresholds: {
+        ice: { down_share_pct: iceTh.down_share_pct, index_pct: iceTh.index_pct, down_count: null },
+        boil: { up_share_pct: boilTh.up_share_pct, index_pct: boilTh.index_pct, up_count: null }
+      },
+      defaults: {
+        ice: { down_share_pct: iceTh.down_share_pct, index_pct: iceTh.index_pct },
+        boil: { up_share_pct: boilTh.up_share_pct, index_pct: boilTh.index_pct }
+      },
+      conditions: { ice: iceConds, boil: boilConds },
+      etfs: block.etfs,
+      constituents: { source: block.source, block: block.block, members: members }
+    };
+  }
+  const indices = [
+    row("000016", "上证50", -0.62, 14, 3, 33, 1, 0, 0, 50,
+      { down_share_pct: 80, index_pct: -1.5 }, { up_share_pct: 80, index_pct: 1.5 },
+      { source: "block_zs.dat", block: "上证50", etfs: [{ code: "510050", name: "50ETF", pct: -0.58, bar_date: today }] }),
+    row("000300", "沪深300", -1.83, 12, 17, 271, 5, 3, 2, 300,
+      { down_share_pct: 75, index_pct: -1.5 }, { up_share_pct: 75, index_pct: 1.5 },
+      { source: "block_zs.dat", block: "沪深300", etfs: [
+        { code: "510300", name: "华泰柏瑞沪深300ETF", pct: -1.79, bar_date: today },
+        { code: "159919", name: "嘉实沪深300ETF", pct: -1.81, bar_date: today }
+      ] }),
+    row("000688", "科创50", 3.12, 44, 2, 4, 0, 0, 1, 50,
+      { down_share_pct: 80, index_pct: -2.5 }, { up_share_pct: 80, index_pct: 2.5 },
+      { source: "block_zs.dat", block: "科创50", etfs: [
+        { code: "588000", name: "科创50ETF(沪)", pct: 3.05, bar_date: today },
+        { code: "588080", name: "易方达科创50ETF", pct: 3.08, bar_date: today }
+      ] }),
+    row("000905", "中证500", -0.34, 176, 41, 283, 9, 6, 4, 500,
+      { down_share_pct: 75, index_pct: -2.0 }, { up_share_pct: 75, index_pct: 2.0 },
+      { source: "block_zs.dat", block: "中证500", etfs: [
+        { code: "510500", name: "中证500ETF(沪)", pct: -0.31, bar_date: today },
+        { code: "159922", name: "中证500ETF(深)", pct: -0.33, bar_date: today }
+      ] }),
+    row("399006", "创业板指", -1.24, 21, 6, 73, 0, 2, 1, 100,
+      { down_share_pct: 75, index_pct: -2.0 }, { up_share_pct: 75, index_pct: 2.0 },
+      { source: "block_zs.dat", block: "创业板指", etfs: [{ code: "159915", name: "创业板ETF", pct: -1.21, bar_date: today }] }),
+    row("399330", "深证100", null, 0, 0, 0, 0, 0, 0, 0,
+      { down_share_pct: 78, index_pct: -1.8 }, { up_share_pct: 78, index_pct: 1.8 },
+      { source: "none", block: null, etfs: [{ code: "159901", name: "深证100ETF", pct: -0.9, bar_date: today }] })
+  ];
+  const summary = { ice: 0, boil: 0, normal: 0, unknown: 0, disabled: 0, members: 0, traded: 0 };
+  indices.forEach(function (item) {
+    summary[item.status] += 1;
+    if (item.counts) { summary.members += item.counts.members; summary.traded += item.counts.traded; }
+  });
+  return {
+    status: "ok", message: "", degraded: "", enabled: true,
+    data_date: today, data_ts: nowText(), collected_at: nowText(),
+    quote_mode: "eod_today", quote_mode_label: "今日收盘日线",
+    freshness: {
+      data_date: today, quote_mode: "eod_today", quote_mode_label: "今日收盘日线",
+      session_state: "closed", lag_trading_days: 0, is_stale: false, level: "ok",
+      label: "今日收盘数据（通达信日线）"
+    },
+    summary: summary, indices: indices,
+    warnings: ["演示数据：深证100 缺少成分股名单，用来展示数据缺失状态"],
+    history: [
+      { ts: nowText(), data_date: today, code: "000300", name: "沪深300", from: null, to: "ice",
+        from_label: "首次采集", to_label: "冰点", index_pct: -1.83,
+        counts: { up: 12, flat: 17, down: 271, traded: 300 },
+        note: "普跌：下跌占比 90.3% · 指数 -1.83%" },
+      { ts: nowText(), data_date: today, code: "000688", name: "科创50", from: null, to: "boil",
+        from_label: "首次采集", to_label: "沸点", index_pct: 3.12,
+        counts: { up: 44, flat: 2, down: 4, traded: 50 },
+        note: "普涨：上涨占比 88.0% · 指数 +3.12%" }
+    ],
+    config: { source: "default", path: "config/breadth.json", error: "", updated_at: null, enabled: true },
+    scan: { interval_seconds: 180, enabled: true, tdx_root: "D:\\TradePrograms\\new_tdx" }
+  };
+}
+function mockPost(path, body) {
+  const u = new URL(path, "http://mock.local");
+  if (u.pathname === "/api/breadth/config") {
+    return { status: "ok", message: "演示模式：阈值不会写入文件", changes: 0, data: mockBreadthBody() };
+  }
+  if (u.pathname === "/api/breadth/refresh") {
+    return { status: "ok", message: "演示模式：未扫描通达信日线", changes: 0, data: mockBreadthBody() };
+  }
+  return {};
+}
 function mockGet(path) {
   const u = new URL(path, "http://mock.local");
   if (u.pathname === "/api/overview") return mockOverviewBody();
@@ -2195,6 +2515,17 @@ function mockGet(path) {
   if (u.pathname === "/api/picks") return mockPicksBody(u.searchParams.get("batch") || "funnel", u.searchParams.get("level"));
   if (u.pathname === "/api/funnel") return mockFunnelBody(u.searchParams.get("days"));
   if (u.pathname === "/api/pick-stats") return mockPickStatsBody(u.searchParams.get("batch") || "funnel", u.searchParams.get("group_by") || "level");
+  if (u.pathname === "/api/breadth") return mockBreadthBody();
+  if (u.pathname === "/api/breadth/config") {
+    const payload = mockBreadthBody();
+    return {
+      config: payload.config, meta: { source: "default", path: "config/breadth.json", error: "" },
+      indices: payload.indices.map(function (row) {
+        return { code: row.code, name: row.name, enabled: true, etfs: row.etfs, blocks: [], defaults: row.defaults,
+          ice: row.thresholds.ice, boil: row.thresholds.boil };
+      })
+    };
+  }
   return { status: "not_reported", message: "mock 未实现该接口" };
 }
 function setupMockSse() {
@@ -3603,6 +3934,459 @@ function renderPicksPage() {
 }
 
 /* ============================================================
+   市场温度（冰点 / 沸点）
+   ------------------------------------------------------------
+   口径：涨跌家数来自成分股日线（停牌 / 无前收单列，不计入涨跌）；
+   两个状态都要「涨跌家数」与「指数涨跌幅」同时满足才触发。
+   数据新鲜度一律显式展示，盘后数据不冒充实时。
+   ============================================================ */
+const BW_STATUS_TEXT = { ice: "冰点", boil: "沸点", normal: "正常", unknown: "数据缺失", disabled: "未启用" };
+const BW_STATUS_GLYPH = { ice: "▼", boil: "▲", normal: "—", unknown: "?", disabled: "·" };
+const BW_CONSTITUENT_TEXT = { "block_zs.dat": "通达信 block_zs.dat", config: "breadth_constituents.json", none: "名单缺失" };
+
+function bwFixed(v, digits) {
+  const n = num(v);
+  return n === null ? "—" : n.toFixed(digits === undefined ? 1 : digits);
+}
+function bwPct(v) {
+  const n = num(v);
+  return n === null ? "—" : (n > 0 ? "+" : "") + n.toFixed(2) + "%";
+}
+function bwCondValue(cond) {
+  const actual = num(cond.actual);
+  if (cond.unit === "家" || String(cond.key).indexOf("count") >= 0) {
+    return actual === null ? "—" : Math.round(actual) + " 家";
+  }
+  if (String(cond.key).indexOf("pct") >= 0 || cond.key === "index_pct") {
+    return actual === null ? "—" : bwPct(actual);
+  }
+  return actual === null ? "—" : actual.toFixed(1) + "%";
+}
+function bwCondThreshold(cond) {
+  const threshold = num(cond.threshold);
+  if (threshold === null) return "—";
+  if (cond.unit === "家" || String(cond.key).indexOf("count") >= 0) return Math.round(threshold) + " 家";
+  if (String(cond.key).indexOf("pct") >= 0 || cond.key === "index_pct") return bwPct(threshold);
+  return threshold.toFixed(1) + "%";
+}
+function normalizeBreadth(body) {
+  const p = unwrap(body) || {};
+  const out = {
+    status: textOr(p.status, "unknown"),
+    message: p.message || "",
+    degraded: p.degraded || "",
+    enabled: boolOrNull(p.enabled) !== false,
+    data_date: p.data_date || null,
+    collected_at: p.collected_at || p.data_ts || null,
+    freshness: p.freshness && typeof p.freshness === "object" ? p.freshness : {},
+    summary: p.summary && typeof p.summary === "object" ? p.summary : {},
+    indices: [],
+    warnings: Array.isArray(p.warnings) ? p.warnings : [],
+    history: Array.isArray(p.history) ? p.history : [],
+    config: p.config && typeof p.config === "object" ? p.config : {},
+    scan: p.scan && typeof p.scan === "object" ? p.scan : {}
+  };
+  (Array.isArray(p.indices) ? p.indices : []).forEach(function (raw) {
+    if (!raw || typeof raw !== "object") return;
+    const status = BW_STATUS_TEXT[raw.status] ? raw.status : "unknown";
+    const counts = raw.counts && typeof raw.counts === "object" ? raw.counts : null;
+    const shares = raw.shares && typeof raw.shares === "object" ? raw.shares : null;
+    out.indices.push({
+      code: String(raw.code || ""),
+      name: textOr(raw.name, raw.code || "—"),
+      enabled: boolOrNull(raw.enabled) !== false,
+      status: status,
+      status_label: textOr(raw.status_label, BW_STATUS_TEXT[status]),
+      status_note: raw.status_note || "",
+      index_pct: num(raw.index_pct),
+      index_close: num(raw.index_close),
+      bar_date: raw.bar_date || null,
+      index_source: raw.index_source || null,
+      counts: counts ? {
+        up: intVal(counts.up) || 0,
+        down: intVal(counts.down) || 0,
+        flat: intVal(counts.flat) || 0,
+        traded: intVal(counts.traded) || 0,
+        suspended: intVal(counts.suspended) || 0,
+        no_prev: intVal(counts.no_prev) || 0,
+        missing: intVal(counts.missing) || 0,
+        st: intVal(counts.st) || 0,
+        members: intVal(counts.members) || 0
+      } : null,
+      shares: shares ? { up: num(shares.up), down: num(shares.down), flat: num(shares.flat) } : null,
+      thresholds: raw.thresholds && typeof raw.thresholds === "object" ? raw.thresholds : {},
+      defaults: raw.defaults && typeof raw.defaults === "object" ? raw.defaults : {},
+      conditions: raw.conditions && typeof raw.conditions === "object"
+        ? { ice: Array.isArray(raw.conditions.ice) ? raw.conditions.ice : [], boil: Array.isArray(raw.conditions.boil) ? raw.conditions.boil : [] }
+        : { ice: [], boil: [] },
+      etfs: Array.isArray(raw.etfs) ? raw.etfs : [],
+      constituents: raw.constituents && typeof raw.constituents === "object" ? raw.constituents : {}
+    });
+  });
+  return out;
+}
+function applyBreadth(body) {
+  state.breadth = normalizeBreadth(body);
+  state.breadthAt = Date.now();
+}
+async function loadBreadth() {
+  try {
+    applyBreadth(await apiGet("/api/breadth"));
+    state.breadthError = "";
+    markServiceUp();
+  } catch (err) {
+    state.breadthError = err.message || "市场温度数据不可读";
+    markServiceDown(state.breadthError);
+  }
+  if ($("#tab-breadth").classList.contains("active")) renderBreadthPage();
+}
+function setBreadthSync(kind, text, title) {
+  const el = $("#bwSyncState");
+  if (!el) return;
+  el.className = "pick-sync" + (kind ? " " + kind : "");
+  el.textContent = text;
+  el.title = title || text;
+}
+function renderBreadthHeader() {
+  const p = state.breadth;
+  const fresh = (p && p.freshness) || {};
+  $("#bwDataDate").textContent = (p && p.data_date) || "—";
+  $("#bwCollectedAt").textContent = p && p.collected_at ? String(p.collected_at).slice(5, 19) : "—";
+  const badge = $("#bwFreshBadge");
+  const level = fresh.level || "warn";
+  badge.className = "fresh-badge" + (level === "ok" ? "" : level === "bad" ? " expired" : " stale");
+  $("#bwFreshText").textContent = fresh.label || "尚无行情数据";
+  badge.title = [fresh.quote_mode_label, fresh.session_state ? "时段 " + fresh.session_state : ""]
+    .filter(function (v) { return !!v; }).join(" · ") || "数据新鲜度";
+
+  const notice = $("#bwNotice");
+  const lines = [];
+  if (state.breadthError) {
+    notice.className = "pick-notice bad";
+    lines.push("市场温度接口不可用：" + state.breadthError);
+  } else if (p) {
+    if (p.degraded === "config_invalid") {
+      notice.className = "pick-notice warn";
+      lines.push("阈值配置文件损坏，已回落内置默认值（可重新保存一次覆盖）：" + textOr(p.config && p.config.path, "config/breadth.json"));
+    } else if (p.status === "empty" || p.status === "unavailable") {
+      notice.className = "pick-notice warn";
+      lines.push(p.message || "暂无市场温度数据");
+    } else {
+      notice.className = "pick-notice info";
+    }
+    if (fresh.is_stale) lines.push("当前展示的是盘后/历史日线，不是盘中实时口径：" + textOr(fresh.label, ""));
+    if (lines.length && (p.warnings || []).length) {
+      lines.push("采集提示：" + p.warnings.slice(0, 3).join("；") + (p.warnings.length > 3 ? " 等 " + p.warnings.length + " 条" : ""));
+    }
+  }
+  if (!lines.length) {
+    notice.classList.add("hidden");
+    notice.textContent = "";
+  } else {
+    notice.classList.remove("hidden");
+    notice.innerHTML = lines.map(function (line) { return "<div>" + esc(line) + "</div>"; }).join("");
+  }
+
+  const config = (p && p.config) || {};
+  if (!state.breadthSaving) {
+    const source = config.source === "file" ? "配置已保存" : config.source === "invalid" ? "配置损坏·用默认值" : "默认阈值";
+    setBreadthSync("", source, textOr(config.path, "config/breadth.json"));
+  }
+}
+function renderBreadthKpis() {
+  const p = state.breadth;
+  const summary = (p && p.summary) || {};
+  $("#bwStatIce").textContent = p ? String(summary.ice || 0) : "—";
+  $("#bwStatBoil").textContent = p ? String(summary.boil || 0) : "—";
+  const unknown = (summary.unknown || 0) + (summary.disabled || 0);
+  $("#bwStatNormal").textContent = p ? String(summary.normal || 0) + (unknown ? " / " + unknown : "") : "—";
+  $("#bwStatNormalSub").textContent = unknown ? "另 " + unknown + " 个数据缺失或停用" : "未达到双向阈值";
+  $("#bwStatMembers").textContent = p ? String(summary.members || 0) : "—";
+  $("#bwStatMembersSub").textContent = p
+    ? "有效 " + (summary.traded || 0) + " 只（已剔除停牌与无前收）"
+    : "有效家数 / 总家数";
+  $("#bwStatIceSub").textContent = p ? "普跌 + 指数下跌" : "普跌 + 指数下跌";
+  $("#bwStatBoilSub").textContent = p ? "普涨 + 指数上涨" : "普涨 + 指数上涨";
+}
+function bwCardHtml(row) {
+  const counts = row.counts;
+  const shares = row.shares;
+  let bar;
+  if (shares) {
+    const up = Math.max(0, (shares.up || 0) * 100);
+    const flat = Math.max(0, (shares.flat || 0) * 100);
+    const down = Math.max(0, (shares.down || 0) * 100);
+    bar = '<div class="bw-bar" title="上涨 ' + bwFixed(up) + '% · 平盘 ' + bwFixed(flat) + '% · 下跌 ' + bwFixed(down) + '%">' +
+      '<i class="seg-up" style="width:' + up.toFixed(2) + '%"></i>' +
+      '<i class="seg-flat" style="width:' + flat.toFixed(2) + '%"></i>' +
+      '<i class="seg-down" style="width:' + down.toFixed(2) + '%"></i>' +
+      "</div>";
+  } else {
+    bar = '<div class="bw-bar-empty" title="成分股涨跌家数缺失"></div>';
+  }
+  const countLine = counts
+    ? '<div class="bw-counts">' +
+      '<span>上涨 <b class="up">' + counts.up + "</b></span>" +
+      '<span>平盘 <b>' + counts.flat + "</b></span>" +
+      '<span>下跌 <b class="down">' + counts.down + "</b></span>" +
+      '<span class="sep">|</span>' +
+      '<span>有效 <b>' + counts.traded + "</b> / 成员 " + counts.members + "</span>" +
+      (counts.suspended ? '<span>停牌 ' + counts.suspended + "</span>" : "") +
+      (counts.no_prev ? '<span>无前收 ' + counts.no_prev + "</span>" : "") +
+      (counts.st ? '<span>ST ' + counts.st + "</span>" : "") +
+      "</div>"
+    : '<div class="bw-counts"><span class="dim">成分股涨跌家数缺失</span></div>';
+
+  function condLine(label, conds) {
+    if (!conds || !conds.length) {
+      return '<div class="bw-cond-line"><span class="tag miss">' + label + "</span><span class=\"txt dim\">无数据</span></div>";
+    }
+    const allHit = conds.every(function (cond) { return cond.ok === true; });
+    const detail = conds.map(function (cond) {
+      const actual = bwCondValue(cond);
+      const threshold = bwCondThreshold(cond);
+      return '<span class="' + (cond.ok === true ? "" : "dim") + '">' + esc(cond.label || "") +
+        " <b>" + esc(actual) + "</b> " + esc(cond.op || "") + " " + esc(threshold) + "</span>";
+    }).join(" ");
+    return '<div class="bw-cond-line' + (allHit ? " hit" : "") + '">' +
+      '<span class="tag ' + (allHit ? "hit" : "miss") + '">' + label + (allHit ? " 命中" : " 未中") + "</span>" +
+      '<span class="txt">' + detail + "</span></div>";
+  }
+
+  const eths = (row.etfs || []).map(function (etf) {
+    return '<span class="etf">' + esc(etf.code || "") + " " + esc(bwPct(etf.pct)) + "</span>";
+  }).join(" · ");
+  const constituent = row.constituents || {};
+  const sourceText = BW_CONSTITUENT_TEXT[constituent.source] || "名单缺失";
+  const memberText = constituent.members ? "（" + constituent.members + " 只）" : "";
+
+  return '<div class="bw-card ' + esc(row.status) + '">' +
+    '<div class="bw-top"><div>' +
+    '<div class="bw-name">' + esc(row.name) + '<span class="bw-code">' + esc(row.code) + " · " + esc(row.bar_date || "无数据") + "</span></div>" +
+    '<div class="bw-sub">' + esc(row.status_note || "") + "</div>" +
+    "</div>" +
+    '<div class="bw-right">' +
+    '<div class="bw-pct ' + (row.index_pct === null ? "muted" : row.index_pct > 0 ? "up" : row.index_pct < 0 ? "down" : "muted") + '">' + bwPct(row.index_pct) + "</div>" +
+    '<div class="bw-badge ' + esc(row.status) + '">' + (BW_STATUS_GLYPH[row.status] || "?") + " " + esc(row.status_label) + "</div>" +
+    "</div></div>" +
+    bar + countLine +
+    '<div class="bw-cond">' +
+    condLine("冰点", row.conditions.ice) +
+    condLine("沸点", row.conditions.boil) +
+    "</div>" +
+    '<div class="bw-meta">' +
+    "<span>数据 " + esc(row.bar_date || "—") + "（" + esc((state.breadth && state.breadth.quote_mode_label) || "—") + "）</span>" +
+    (eths ? "<span>ETF " + eths + "</span>" : "") +
+    "<span>成分 " + esc(sourceText) + esc(memberText) + (constituent.block ? " · " + esc(constituent.block) : "") + "</span>" +
+    "</div></div>";
+}
+function renderBreadthList() {
+  const p = state.breadth;
+  const list = $("#bwList");
+  const empty = $("#bwEmpty");
+  const indices = (p && p.indices) || [];
+  $("#bwListLabel").textContent = p
+    ? indices.length + " 个指数 · " + (p.data_date ? "数据日 " + p.data_date : "无数据")
+    : "—";
+  if (!indices.length) {
+    list.innerHTML = "";
+    empty.classList.remove("hidden");
+    $("#bwEmptyTitle").textContent = state.breadthError ? "市场温度接口不可用" : "还没有市场温度数据";
+    $("#bwEmptyDesc").textContent = state.breadthError
+      || (p && p.message)
+      || "等待后台定时采集，或点右上角「重新采集」；也可运行 python scripts/breadth_cli.py scan。";
+  } else {
+    empty.classList.add("hidden");
+    list.innerHTML = indices.map(bwCardHtml).join("");
+  }
+  const summary = (p && p.summary) || {};
+  $("#bwFootLeft").textContent = p
+    ? "冰点 " + (summary.ice || 0) + " · 沸点 " + (summary.boil || 0) + " · 正常 " + (summary.normal || 0) +
+      " · 缺失 " + (summary.unknown || 0) + " · 停用 " + (summary.disabled || 0)
+    : "—";
+}
+function bwInput(kind, value, step, min, max, placeholder) {
+  const text = value === null || value === undefined ? "" : String(value);
+  return '<td><input type="number" data-bw="' + kind + '" step="' + step + '" min="' + min + '" max="' + max +
+    '" value="' + esc(text) + '" placeholder="' + esc(placeholder || "") + '"></td>';
+}
+function renderBreadthForm() {
+  const body = $("#bwFormBody");
+  if (!body) return;
+  const p = state.breadth;
+  const indices = (p && p.indices) || [];
+  if (!indices.length) {
+    body.innerHTML = '<tr><td colspan="8" class="dim" style="text-align:center;padding:18px">' +
+      (state.breadthError ? "接口不可用，暂时无法编辑阈值" : "正在读取阈值…") + "</td></tr>";
+    $("#bwFormTip").textContent = "阈值只写入 config/breadth.json，不写 trader_state.db。";
+    return;
+  }
+  body.innerHTML = indices.map(function (row) {
+    const ice = (row.thresholds && row.thresholds.ice) || {};
+    const boil = (row.thresholds && row.thresholds.boil) || {};
+    return '<tr data-code="' + esc(row.code) + '">' +
+      '<td class="l">' + esc(row.name) + '<span class="bw-code">' + esc(row.code) + "</span></td>" +
+      bwInput("ice-share", bwFixed(ice.down_share_pct, 1), "1", "5", "100") +
+      bwInput("ice-pct", ice.index_pct === null || ice.index_pct === undefined ? "" : ice.index_pct, "0.1", "-30", "0") +
+      bwInput("ice-count", ice.down_count === null || ice.down_count === undefined ? "" : ice.down_count, "1", "1", "10000", "不启用") +
+      bwInput("boil-share", bwFixed(boil.up_share_pct, 1), "1", "5", "100").replace("<td>", '<td class="colsep">') +
+      bwInput("boil-pct", boil.index_pct === null || boil.index_pct === undefined ? "" : boil.index_pct, "0.1", "0", "30") +
+      bwInput("boil-count", boil.up_count === null || boil.up_count === undefined ? "" : boil.up_count, "1", "1", "10000", "不启用") +
+      '<td class="colsep"><label class="switch"><input type="checkbox" data-bw="enabled"' + (row.enabled ? " checked" : "") +
+      '><span class="track"></span></label></td>' +
+      "</tr>";
+  }).join("");
+  const config = (p && p.config) || {};
+  const source = config.source === "file" ? "已保存" : config.source === "invalid" ? "文件损坏，当前用默认值" : "默认值（尚未保存过）";
+  $("#bwFormTip").textContent =
+    "配置文件：" + textOr(config.path, "config/breadth.json") + "（" + source +
+    (config.updated_at ? " · 最后保存 " + config.updated_at : "") +
+    "）；占比单位 %，指数涨跌单位 %（-1.5 表示跌 1.5%）；「家数」留空表示只按占比判断。";
+}
+function renderBreadthHistory() {
+  const p = state.breadth;
+  const rows = (p && p.history) || [];
+  const body = $("#bwHistBody");
+  const empty = $("#bwHistEmpty");
+  if (!rows.length) {
+    body.innerHTML = "";
+    empty.classList.remove("hidden");
+  } else {
+    empty.classList.add("hidden");
+    body.innerHTML = rows.map(function (item) {
+      const counts = item.counts || {};
+      const fromLabel = item.from_label || (item.from ? BW_STATUS_TEXT[item.from] || item.from : "—");
+      const toLabel = item.to_label || BW_STATUS_TEXT[item.to] || item.to || "—";
+      const fromClass = item.from ? item.from : "normal";
+      const toClass = item.to || "normal";
+      return "<tr>" +
+        '<td class="num">' + esc(String(item.ts || "").slice(5)) + "</td>" +
+        "<td>" + esc(item.name || item.code || "—") + "</td>" +
+        '<td><span class="bw-badge ' + esc(fromClass) + '" style="margin:0 4px 0 0;font-size:10.5px">' +
+        esc(fromLabel) + '</span>→ <span class="bw-badge ' + esc(toClass) + '" style="margin:0;font-size:10.5px">' +
+        esc(toLabel) + "</span></td>" +
+        '<td class="num ' + (num(item.index_pct) === null ? "muted" : num(item.index_pct) > 0 ? "up" : "down") + '">' +
+        bwPct(item.index_pct) + "</td>" +
+        '<td class="num">' + (counts.up || 0) + " / " + (counts.flat || 0) + " / " + (counts.down || 0) + "</td>" +
+        '<td class="dim">' + esc(item.note || "") + "</td>" +
+        "</tr>";
+    }).join("");
+  }
+  $("#bwHistMeta").textContent = rows.length ? "最近 " + rows.length + " 条" : "—";
+  $("#bwHistFoot").textContent = rows.length
+    ? "最新一条 " + String(rows[0].ts || "")
+    : "还没有切换记录";
+}
+function renderBreadthPage() {
+  renderBreadthHeader();
+  renderBreadthKpis();
+  renderBreadthList();
+  renderBreadthForm();
+  renderBreadthHistory();
+}
+async function saveBreadthConfig() {
+  if (state.breadthSaving) return;
+  const trs = $$("#bwFormBody tr[data-code]");
+  if (!trs.length) {
+    setBreadthSync("bad", "没有可保存的配置", "阈值表为空");
+    return;
+  }
+  let invalid = false;
+  const indices = trs.map(function (tr) {
+    function field(kind) { return tr.querySelector('[data-bw="' + kind + '"]'); }
+    function value(kind) {
+      const el = field(kind);
+      if (!el) return null;
+      const raw = String(el.value === undefined || el.value === null ? "" : el.value).trim();
+      if (!raw) return null;
+      return num(raw);
+    }
+    function check(kind, low, high) {
+      const el = field(kind);
+      const n = value(kind);
+      const bad = n === null || isNaN(n) || n < low || n > high;
+      if (el) el.classList.toggle("invalid", bad);
+      if (bad) invalid = true;
+      return n;
+    }
+    const iceShare = check("ice-share", 5, 100);
+    const icePct = check("ice-pct", -30, 0);
+    const iceCount = value("ice-count");
+    const boilShare = check("boil-share", 5, 100);
+    const boilPct = check("boil-pct", 0, 30);
+    const boilCount = value("boil-count");
+    const enabledEl = field("enabled");
+    return {
+      code: tr.dataset.code,
+      enabled: enabledEl ? enabledEl.checked : true,
+      ice: { down_share: iceShare, index_pct: icePct, down_count: iceCount },
+      boil: { up_share: boilShare, index_pct: boilPct, up_count: boilCount }
+    };
+  });
+  if (invalid) {
+    setBreadthSync("bad", "数值超出范围", "占比 5~100%，冰点指数涨跌 -30~0%，沸点 0~30%");
+    return;
+  }
+  state.breadthSaving = true;
+  setBreadthSync("busy", "保存中…", "正在写 config/breadth.json");
+  try {
+    const result = await apiPost("/api/breadth/config", { indices: indices });
+    if (result && result.data) applyBreadth(result.data);
+    else await loadBreadth();
+    renderBreadthPage();
+    setBreadthSync("ok", "已保存 " + fmtClock(new Date()), (result && result.message) || "阈值已保存");
+  } catch (err) {
+    setBreadthSync("bad", "保存失败", err.message || "无法写入配置文件");
+  } finally {
+    state.breadthSaving = false;
+  }
+}
+function fillBreadthDefaults() {
+  const trs = $$("#bwFormBody tr[data-code]");
+  const indices = (state.breadth && state.breadth.indices) || [];
+  const byCode = {};
+  indices.forEach(function (row) { byCode[row.code] = row; });
+  trs.forEach(function (tr) {
+    const row = byCode[tr.dataset.code];
+    if (!row || !row.defaults) return;
+    const ice = row.defaults.ice || {};
+    const boil = row.defaults.boil || {};
+    const map = {
+      "ice-share": ice.down_share_pct,
+      "ice-pct": ice.index_pct,
+      "ice-count": "",
+      "boil-share": boil.up_share_pct,
+      "boil-pct": boil.index_pct,
+      "boil-count": ""
+    };
+    Object.keys(map).forEach(function (kind) {
+      const el = tr.querySelector('[data-bw="' + kind + '"]');
+      if (!el) return;
+      el.value = map[kind] === null || map[kind] === undefined ? "" : String(map[kind]);
+      el.classList.remove("invalid");
+    });
+  });
+  setBreadthSync("", "已填默认值（未保存）", "点「保存阈值」才会写入文件");
+}
+async function refreshBreadth() {
+  setBreadthSync("busy", "采集中…", "正在调用 /api/breadth/refresh");
+  try {
+    const result = (await apiPost("/api/breadth/refresh")) || {};
+    if (result.data) applyBreadth(result.data);
+    else await loadBreadth();
+    renderBreadthPage();
+    const status = result.status || "ok";
+    if (status === "ok") setBreadthSync("ok", "已采集 " + fmtClock(new Date()), result.message || "");
+    else if (status === "throttled") setBreadthSync("", "刚采集过", result.message || "");
+    else if (status === "busy") setBreadthSync("busy", "采集中（其它任务）", result.message || "");
+    else if (status === "disabled") setBreadthSync("", "监控已关闭", result.message || "");
+    else setBreadthSync("bad", "采集失败", result.message || "");
+  } catch (err) {
+    setBreadthSync("bad", "采集失败", err.message || "无法连接只读服务");
+  }
+}
+
+/* ============================================================
    交互与启动
    ============================================================ */
 function renderPositionsPage() {
@@ -3621,6 +4405,7 @@ function renderAll() {
   renderEvents();
   if ($("#tab-equity").classList.contains("active")) renderEquity();
   if ($("#tab-picks").classList.contains("active")) renderPicksPage();
+  if ($("#tab-breadth").classList.contains("active")) renderBreadthPage();
 }
 function switchTab(key) {
   $$(".tab-btn").forEach(function (btn) {
@@ -3641,6 +4426,9 @@ function switchTab(key) {
     renderPicksPage();
     loadPicksTab();
     triggerPickSync();
+  } else if (key === "breadth") {
+    renderBreadthPage();
+    loadBreadth();
   } else {
     renderPositionsPage();
   }
@@ -3754,6 +4542,10 @@ function bindEvents() {
 
   $("#pickRefresh").addEventListener("click", function () { loadPicksTab(); });
 
+  $("#bwRefresh").addEventListener("click", refreshBreadth);
+  $("#bwSave").addEventListener("click", saveBreadthConfig);
+  $("#bwReset").addEventListener("click", fillBreadthDefaults);
+
   let resizeTimer = null;
   window.addEventListener("resize", function () {
     if (resizeTimer) clearTimeout(resizeTimer);
@@ -3785,6 +4577,9 @@ function startTimers() {
   state.picksTimer = setInterval(function () {
     if (state.autoRefresh && $("#tab-picks").classList.contains("active")) loadPicksTab();
   }, 60000);
+  state.breadthTimer = setInterval(function () {
+    if (state.autoRefresh && $("#tab-breadth").classList.contains("active")) loadBreadth();
+  }, 30000);
   state.retryTimer = setInterval(function () {
     if (state.serviceDown && state.autoRefresh) {
       loadOverview();

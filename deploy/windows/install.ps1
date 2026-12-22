@@ -742,6 +742,8 @@ try {
         "scripts\run_web.py",
         "readside\webapp.py",
         "readside\picks_refresh.py",
+        "readside\breadth.py",
+        "scripts\breadth_cli.py",
         "web\static\index.html",
         "requirements-web.txt"
     )

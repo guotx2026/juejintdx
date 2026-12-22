@@ -13,6 +13,9 @@
   缓冲不够（服务重启 / 断线太久）则回落到全量快照；
 * 只挂载 ``web/static``（存在时），绝不把仓库根目录暴露成静态目录。
 
+市场温度（冰点/沸点）另有一条后台采集任务：读通达信本地日线、只写 ``config/``
+下的文件，既不碰状态库也不影响上面的 SSE 循环，见 :mod:`readside.breadth`。
+
 静态资源目录由另一条线维护，本模块只判断是否存在，不创建、不修改。
 """
 
@@ -31,6 +34,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .db import ROOT_DIR, default_db_path
+from . import breadth
 from .picks_refresh import refresh_picks
 from .webdata import (
     build_events_payload,
@@ -243,23 +247,41 @@ async def event_stream(hub: StreamHub, last_event_id=None):
         hub.unsubscribe(queue)
 
 
-def create_app(db_path=None, start_broadcaster: bool = True) -> FastAPI:
+def create_app(db_path=None, start_broadcaster: bool = True, breadth_dir=None) -> FastAPI:
     """创建 FastAPI 应用；测试可传 ``start_broadcaster=False`` 避免后台任务。"""
     resolved_db = str(Path(db_path or default_db_path()).expanduser())
     hub = StreamHub(resolved_db)
 
+    async def breadth_loop() -> None:
+        """独立采集循环：只读日线 + 写 config/，异常不拖垮 Web。"""
+        interval = breadth.scan_interval_seconds()
+        while True:
+            try:
+                await asyncio.to_thread(
+                    breadth.collect_and_store, tdx_root=None, directory=breadth_dir, min_gap=0
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # pragma: no cover - 依赖运行环境
+                LOGGER.exception("市场温度采集异常，下一轮重试")
+            await asyncio.sleep(interval)
+
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
         task = None
+        breadth_task = None
         if start_broadcaster:
             task = asyncio.create_task(hub.run())
+            if breadth.scan_enabled():
+                breadth_task = asyncio.create_task(breadth_loop())
         try:
             yield
         finally:
-            if task is not None:
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
+            for pending in (task, breadth_task):
+                if pending is not None:
+                    pending.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await pending
 
     app = FastAPI(
         title="Trader Read-only Web",
@@ -270,6 +292,7 @@ def create_app(db_path=None, start_broadcaster: bool = True) -> FastAPI:
         openapi_url=None,
     )
     app.state.hub = hub
+    app.state.breadth_dir = str(breadth_dir) if breadth_dir else None
 
     # ---- 健康检查 ----
 
@@ -376,6 +399,76 @@ def create_app(db_path=None, start_broadcaster: bool = True) -> FastAPI:
                 },
             )
         return refresh_picks(resolved_db)
+
+    # ---- 市场温度（冰点/沸点）：只读日线 + 只写 config/，与状态库无关 ----
+
+    @app.get("/api/breadth")
+    def api_breadth():
+        try:
+            return breadth.build_payload(directory=breadth_dir)
+        except Exception:  # pragma: no cover - 兜底，页面要能显示原因
+            LOGGER.exception("市场温度数据组装失败")
+            return breadth.unavailable_payload()
+
+    @app.get("/api/breadth/config")
+    def api_breadth_config():
+        try:
+            return breadth.config_payload_for_page(directory=breadth_dir)
+        except Exception:  # pragma: no cover - 同上
+            LOGGER.exception("市场温度配置读取失败")
+            return {
+                "status": "error",
+                "message": "阈值配置不可读",
+                "indices": [],
+                "config": {"source": "invalid", "path": "", "error": "", "updated_at": None, "enabled": True},
+            }
+
+    @app.post("/api/breadth/config")
+    def api_breadth_config_save(body: dict, request: Request):
+        """保存阈值：只写 ``config/breadth.json``，不写状态库。"""
+        host = request.client.host if request.client else ""
+        if not _is_loopback(host):
+            return JSONResponse(
+                status_code=403,
+                content={"status": "error", "message": "仅允许本机调用该接口"},
+            )
+        try:
+            saved = breadth.save_config(body, override=breadth_dir)
+        except breadth.ConfigError as exc:
+            return JSONResponse(
+                status_code=400,
+                content={"status": "error", "message": str(exc)},
+            )
+        except Exception:  # pragma: no cover - 兜底
+            LOGGER.exception("市场温度阈值保存失败")
+            return JSONResponse(
+                status_code=500,
+                content={"status": "error", "message": "阈值保存失败"},
+            )
+        changes = breadth.reevaluate_and_store(directory=breadth_dir)
+        payload = breadth.build_payload(directory=breadth_dir, config_payload=saved)
+        return {
+            "status": "ok",
+            "message": "阈值已保存" + ("，状态变化 %d 条" % len(changes) if changes else "，状态未变化"),
+            "changes": len(changes),
+            "data": payload,
+        }
+
+    @app.post("/api/breadth/refresh")
+    def api_breadth_refresh(request: Request):
+        """立即采集一次（本机；10 秒节流 + 跨进程单飞）。"""
+        host = request.client.host if request.client else ""
+        if not _is_loopback(host):
+            return JSONResponse(
+                status_code=403,
+                content={"status": "error", "message": "仅允许本机调用该接口"},
+            )
+        result = breadth.collect_and_store(
+            directory=breadth_dir,
+            min_gap=breadth.DEFAULT_REFRESH_GAP,
+        )
+        result["data"] = breadth.build_payload(directory=breadth_dir)
+        return result
 
     # ---- SSE ----
 
