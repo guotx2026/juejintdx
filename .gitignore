@@ -9,6 +9,8 @@ account.local
 .venv-web/
 .venv/
 logs/
+run/
+.attachments/
 .install-tmp/
 *.clone-tmp/
 juejintdx-*.zip

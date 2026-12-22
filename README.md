@@ -17,9 +17,13 @@
 | `auto_picks.py` | 自动选股接入：工作台五级漏斗（HXCB→HLCH→SLCH→GZCH）+ ZTHC 旧链路，写入 `stock_picks`，算前向收益与漏斗转化率 |
 | `scripts/pick_stats.py` | 自动选股 CLI：`import / refresh / stats / feed`，见 [接入说明](docs/integration/auto-picks.md) |
 | `scripts/diagnose_auto_picks.py` | 自动选股只读诊断：ZTHC 未更新、5 分钟/日线数据滞后，见 [接入说明](docs/integration/auto-picks.md) §7 |
-| `readside/breadth.py` | 市场温度：指数涨跌幅 × 成分股涨跌家数的冰点/沸点判定（只读 TDX 日线，只写 `config/`） |
+| `readside/breadth.py` | 市场温度：指数涨跌幅 × 成分股涨跌家数的冰点/沸点判定（实时快照优先，日线兜底，只写 `config/`） |
 | `scripts/breadth_cli.py` | 市场温度 CLI：`scan / show / diagnose`，见 [接入说明](docs/integration/breadth-monitor.md) |
+| `readside/quote_source.py` | 金字塔实时快照只读消费层：schema 校验、判活、降级，见 [接入说明](docs/integration/pyramid-realtime.md) |
+| `scripts/quote_sidecar.py` | 金字塔侧车发布器：在金字塔 Python 3.7 里取行情写 `run/`（`fetch_quotes` 待 API 确认） |
+| `scripts/quote_bridge.py` | 行情归一/发布：`selftest`、`publish --input`、原子写 JSON/SQLite |
 | `scripts/probe_pyramid.py` | 金字塔券商版实时行情接入只读探测（目录/内嵌 Python/示例/配置 → JSON + TXT），见 [接入说明](docs/integration/pyramid-quote-probe.md) |
+| `scripts/probe_pyramid_api.py` | 第二轮只读探测：API 模块候选、策略入口、成分股名单来源，见 [接入说明](docs/integration/pyramid-realtime.md) §3 |
 | `signals.py` | 均线类信号纯函数（MA、金叉、死叉、MA30 向上） |
 | `tdx_blocks.py` | 通达信板块文件解析（blocknew 目录下的 .blk → 标的代码） |
 | `token.local.example` | token 配置模板，复制为 `token.local` 后填入 |

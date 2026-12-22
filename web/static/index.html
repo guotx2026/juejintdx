@@ -1040,7 +1040,7 @@
       <div class="section-head">
         <div>
           <div class="section-title"><span class="bar"></span>市场温度 · 冰点 / 沸点</div>
-          <div class="section-sub">指数涨跌幅 + 成分股涨跌家数 双条件同时满足才触发 · 6 个指数对应关注清单里的 9 只 ETF · 数据源：通达信本地日线（只读，不写状态库）</div>
+          <div class="section-sub">指数涨跌幅 + 成分股涨跌家数 双条件同时满足才触发 · 6 个指数对应关注清单里的 9 只 ETF · <span id="bwSourceNote">数据源：通达信本地日线（只读，不写状态库）</span></div>
         </div>
         <div class="section-head-right">
           <div>数据日期 <span class="num" id="bwDataDate">—</span> · 采集 <span class="num" id="bwCollectedAt">—</span></div>
@@ -1089,7 +1089,7 @@
         </div>
         <div class="panel-foot">
           <span id="bwFootLeft">—</span>
-          <span>涨跌家数＝成分股当日收盘 vs 上一交易日收盘 · 停牌与无前收（新股）单列，不计入涨跌 · 红涨绿跌</span>
+          <span>涨跌家数＝成分股当日收盘 vs 上一交易日收盘 · 有实时快照时改用金字塔实时涨跌幅（无报价的成员计入「缺失」）· 停牌与无前收（新股）单列 · 红涨绿跌</span>
         </div>
       </div>
 
@@ -2492,6 +2492,9 @@ function mockBreadthBody() {
         note: "普涨：上涨占比 88.0% · 指数 +3.12%" }
     ],
     config: { source: "default", path: "config/breadth.json", error: "", updated_at: null, enabled: true },
+    quote_source: "eod",
+    realtime: { state: "missing", state_label: "未配置实时快照", reason: "演示模式：未发布金字塔快照", path: "run/quote_snapshot.json",
+      source: null, published_at: null, quote_ts: null, age_seconds: null, max_age: 90, stats: { quotes: 0, members: 0, indices: 0 } },
     scan: { interval_seconds: 180, enabled: true, tdx_root: "D:\\TradePrograms\\new_tdx" }
   };
 }
@@ -3942,7 +3945,8 @@ function renderPicksPage() {
    ============================================================ */
 const BW_STATUS_TEXT = { ice: "冰点", boil: "沸点", normal: "正常", unknown: "数据缺失", disabled: "未启用" };
 const BW_STATUS_GLYPH = { ice: "▼", boil: "▲", normal: "—", unknown: "?", disabled: "·" };
-const BW_CONSTITUENT_TEXT = { "block_zs.dat": "通达信 block_zs.dat", config: "breadth_constituents.json", none: "名单缺失" };
+const BW_CONSTITUENT_TEXT = { "block_zs.dat": "通达信 block_zs.dat", config: "breadth_constituents.json", realtime: "金字塔实时名单", none: "名单缺失" };
+const BW_REALTIME_TEXT = { fresh: "实时", stale: "实时源过期", invalid: "实时源异常", missing: "未接实时源", disabled: "实时源已关闭" };
 
 function bwFixed(v, digits) {
   const n = num(v);
@@ -3984,7 +3988,9 @@ function normalizeBreadth(body) {
     warnings: Array.isArray(p.warnings) ? p.warnings : [],
     history: Array.isArray(p.history) ? p.history : [],
     config: p.config && typeof p.config === "object" ? p.config : {},
-    scan: p.scan && typeof p.scan === "object" ? p.scan : {}
+    scan: p.scan && typeof p.scan === "object" ? p.scan : {},
+    quote_source: p.quote_source === "realtime" ? "realtime" : "eod",
+    realtime: p.realtime && typeof p.realtime === "object" ? p.realtime : {}
   };
   (Array.isArray(p.indices) ? p.indices : []).forEach(function (raw) {
     if (!raw || typeof raw !== "object") return;
@@ -4002,6 +4008,7 @@ function normalizeBreadth(body) {
       index_close: num(raw.index_close),
       bar_date: raw.bar_date || null,
       index_source: raw.index_source || null,
+      quote_source: raw.quote_source === "realtime" ? "realtime" : "eod",
       counts: counts ? {
         up: intVal(counts.up) || 0,
         down: intVal(counts.down) || 0,
@@ -4059,6 +4066,20 @@ function renderBreadthHeader() {
   badge.title = [fresh.quote_mode_label, fresh.session_state ? "时段 " + fresh.session_state : ""]
     .filter(function (v) { return !!v; }).join(" · ") || "数据新鲜度";
 
+  const rt = (p && p.realtime) || {};
+  const sourceNote = $("#bwSourceNote");
+  if (sourceNote) {
+    if (p && p.quote_source === "realtime") {
+      sourceNote.textContent = "数据源：金字塔实时行情（" + textOr(rt.source, "侧车快照") +
+        " · " + textOr(String(rt.quote_ts || ""), "—") + " · " + bwFixed(rt.age_seconds, 0) + " 秒前）";
+    } else if (rt.state === "stale" || rt.state === "invalid") {
+      sourceNote.textContent = "数据源：通达信本地日线（实时源" +
+        (rt.state === "stale" ? "停更 " + bwFixed(rt.age_seconds, 0) + " 秒" : "不可用") + "，已降级）";
+    } else {
+      sourceNote.textContent = "数据源：通达信本地日线（只读，不写状态库；未接金字塔实时快照）";
+    }
+  }
+
   const notice = $("#bwNotice");
   const lines = [];
   if (state.breadthError) {
@@ -4075,6 +4096,10 @@ function renderBreadthHeader() {
       notice.className = "pick-notice info";
     }
     if (fresh.is_stale) lines.push("当前展示的是盘后/历史日线，不是盘中实时口径：" + textOr(fresh.label, ""));
+    if (rt.state === "stale" || rt.state === "invalid") {
+      if (notice.className === "pick-notice info") notice.className = "pick-notice warn";
+      lines.push("实时源" + (rt.state === "stale" ? "已过期" : "异常") + "，当前为日线兜底，不当作实时：" + textOr(rt.reason, ""));
+    }
     if (lines.length && (p.warnings || []).length) {
       lines.push("采集提示：" + p.warnings.slice(0, 3).join("；") + (p.warnings.length > 3 ? " 等 " + p.warnings.length + " 条" : ""));
     }
@@ -4175,7 +4200,7 @@ function bwCardHtml(row) {
     condLine("沸点", row.conditions.boil) +
     "</div>" +
     '<div class="bw-meta">' +
-    "<span>数据 " + esc(row.bar_date || "—") + "（" + esc((state.breadth && state.breadth.quote_mode_label) || "—") + "）</span>" +
+    "<span>" + (row.quote_source === "realtime" ? "实时 " : "数据 ") + esc(row.bar_date || "—") + "（" + esc(row.quote_source === "realtime" ? "金字塔实时行情" : ((state.breadth && state.breadth.quote_mode_label) || "—")) + "）</span>" +
     (eths ? "<span>ETF " + eths + "</span>" : "") +
     "<span>成分 " + esc(sourceText) + esc(memberText) + (constituent.block ? " · " + esc(constituent.block) : "") + "</span>" +
     "</div></div>";

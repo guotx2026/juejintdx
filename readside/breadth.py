@@ -21,9 +21,10 @@
 ST                   名称含 ST 只做计数（``st``），默认不剔除
 成分股名单            ``T0002/hq_cache/block_zs.dat``，缺失时用
                       ``config/breadth_constituents.json`` 覆盖，都没有则标记 ``none``
-盘中实时             通达信本地日线是盘后/客户端定时下载产物，**盘中拿不到逐笔实时**；
-                      当日日线若已写入则标注“今日日线（未收盘）”，否则明确标注
-                      “日线仍停在上一交易日（非实时）”
+盘中实时             两档：优先读金字塔侧车发布的快照（``run/quote_snapshot.json`` 或
+                      ``run/quote.sqlite``，见 :mod:`readside.quote_source`）；快照缺失 /
+                      过期 / 损坏时**明确降级**为日线并在页面标注，不拿旧值当实时
+快照判活             ``quote_ts`` 距今超过 ``BREADTH_QUOTE_MAX_AGE``（默认 90 秒）即过期
 ====================  ==========================================================
 """
 
@@ -39,6 +40,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 import auto_picks
+from . import quote_source
 
 CONFIG_FILENAME = "breadth.json"
 STATE_FILENAME = "breadth_state.json"
@@ -52,6 +54,8 @@ ENV_SCAN_INTERVAL = "BREADTH_SCAN_INTERVAL"
 
 DEFAULT_SCAN_INTERVAL = 180
 MIN_SCAN_INTERVAL = 30
+DEFAULT_REALTIME_INTERVAL = 5
+MIN_REALTIME_INTERVAL = 3
 DEFAULT_REFRESH_GAP = 10
 SCAN_LOCK_STALE_SECONDS = 300
 
@@ -78,6 +82,7 @@ STATUS_LABEL = {
 STATUS_RANK = {STATUS_ICE: 0, STATUS_BOIL: 1, STATUS_NORMAL: 2, STATUS_UNKNOWN: 3, STATUS_DISABLED: 4}
 
 QUOTE_MODE_LABEL = {
+    "realtime": "金字塔实时行情",
     "eod_today": "今日收盘日线",
     "eod": "盘后日线",
     "intraday_partial": "今日日线（未收盘）",
@@ -223,6 +228,24 @@ def scan_interval_seconds() -> int:
     except ValueError:
         value = DEFAULT_SCAN_INTERVAL
     return max(MIN_SCAN_INTERVAL, value)
+
+
+def realtime_interval_seconds() -> int:
+    """有实时快照时的采集间隔（秒），``BREADTH_REALTIME_INTERVAL`` 可调，最小 3 秒。"""
+    raw = (os.environ.get("BREADTH_REALTIME_INTERVAL") or "").strip()
+    try:
+        value = int(raw) if raw else DEFAULT_REALTIME_INTERVAL
+    except ValueError:
+        value = DEFAULT_REALTIME_INTERVAL
+    return max(MIN_REALTIME_INTERVAL, value)
+
+
+def effective_interval(live: Optional[dict] = None) -> int:
+    """当前该用哪个采集间隔：实时源新鲜 → 秒级；否则日线节奏。"""
+    state = (live if isinstance(live, dict) else quote_source.load()).get("state")
+    if state == quote_source.STATE_FRESH:
+        return min(scan_interval_seconds(), realtime_interval_seconds())
+    return scan_interval_seconds()
 
 
 def scan_enabled() -> bool:
@@ -650,46 +673,99 @@ def _count_members(root: str, members, ref_date: int, cache: dict, names: dict) 
     return counts
 
 
+def _count_realtime_members(quotes: dict, members) -> dict:
+    """用实时快照里的涨跌幅统计家数；没有报价的成员计入 ``missing``，不猜涨跌。"""
+    counts = {"up": 0, "down": 0, "flat": 0, "traded": 0, "suspended": 0, "no_prev": 0, "missing": 0, "st": 0}
+    for member in members:
+        item = (quotes or {}).get(str(member))
+        if not item or item.get("pct") is None:
+            counts["missing"] += 1
+            continue
+        counts["traded"] += 1
+        pct = item["pct"]
+        if pct > 0:
+            counts["up"] += 1
+        elif pct < 0:
+            counts["down"] += 1
+        else:
+            counts["flat"] += 1
+        if "ST" in str(item.get("name") or "").upper():
+            counts["st"] += 1
+    counts["members"] = len(members)
+    counts["source"] = "realtime"
+    return counts
+
+
+def _realtime_warning(live: dict) -> str:
+    """实时源不可用时给页面的那句话；可用时返回空串。"""
+    state = (live or {}).get("state")
+    if state == quote_source.STATE_STALE:
+        return "实时快照已过期（%s 秒前，阈值 %s 秒），已回退日线：%s" % (
+            live.get("age_seconds"),
+            live.get("max_age"),
+            live.get("reason") or "",
+        )
+    if state == quote_source.STATE_INVALID:
+        return "实时快照不可用，已回退日线：%s" % (live.get("reason") or "格式不符")
+    return ""
+
+
 def collect(
     tdx_root: Optional[os.PathLike | str] = None,
     config: Optional[dict] = None,
     now: Optional[dt.datetime] = None,
     directory: Optional[os.PathLike | str] = None,
 ) -> dict:
-    """扫一遍 TDX 本地日线，产出快照（不含状态判定，判定在读取时按当前配置重算）。"""
+    """扫一遍 TDX 本地日线，产出快照（不含状态判定，判定在读取时按当前配置重算）。
+
+    实时快照（``readside.quote_source``）可用时优先用它，日线退居兜底；
+    不可用/过期时**照旧**用日线，并把原因写进 ``warnings`` 与 ``realtime.reason``。
+    """
     clock = now or _now()
     root = resolve_tdx_root(tdx_root)
     target_dir = config_dir(directory)
     cfg = config or load_config(directory)["config"]
+    live = quote_source.load(now=clock)
+    realtime_ok = live.get("state") == quote_source.STATE_FRESH
     snapshot = {
         "version": 1,
         "generated_at": _fmt_time(clock),
         "tdx_root": root,
         "data_date": None,
         "quote_mode": "unknown",
+        "quote_source": "realtime" if realtime_ok else "eod",
         "session_state": _session_state(clock),
+        "realtime": quote_source.summary(live),
         "warnings": [],
         "indices": [],
     }
     warnings = snapshot["warnings"]
 
-    if not root or not os.path.isdir(os.path.join(root, "vipdoc")):
+    tdx_ready = bool(root) and os.path.isdir(os.path.join(root, "vipdoc"))
+    if not tdx_ready:
         warnings.append("通达信目录不存在或没有 vipdoc：%s" % (root or "(未配置)"))
         snapshot["error"] = "tdx_not_found"
-        return snapshot
+        if not realtime_ok:
+            note = _realtime_warning(live)
+            if note:
+                warnings.append(note)
+            snapshot["warnings"] = warnings[:WARN_LIMIT]
+            return snapshot
+        warnings.append("通达信日线不可用：指数与成分股全部改用实时快照")
 
     blocks = {}
-    block_path = os.path.join(root, "T0002", "hq_cache", "block_zs.dat")
-    if os.path.isfile(block_path):
-        blocks = _parse_block_dat(block_path)
-        if not blocks:
-            warnings.append("block_zs.dat 解析为空，成分股名单需要 breadth_constituents.json 兜底")
-    else:
-        warnings.append("未找到 T0002/hq_cache/block_zs.dat，成分股名单需要 breadth_constituents.json 兜底")
+    if tdx_ready:
+        block_path = os.path.join(root, "T0002", "hq_cache", "block_zs.dat")
+        if os.path.isfile(block_path):
+            blocks = _parse_block_dat(block_path)
+            if not blocks:
+                warnings.append("block_zs.dat 解析为空，成分股名单需要 breadth_constituents.json 兜底")
+        else:
+            warnings.append("未找到 T0002/hq_cache/block_zs.dat，成分股名单需要 breadth_constituents.json 兜底")
 
     overrides = _load_override_members(target_dir)
-    names = _load_names(root)
-    if not names:
+    names = _load_names(root) if tdx_ready else {}
+    if tdx_ready and not names:
         warnings.append("未读到 infoharbor_ex.code，ST 家数无法统计（不影响涨跌家数）")
 
     cache: dict = {}
@@ -706,37 +782,59 @@ def collect(
             data_dates.append(bar_date)
             bar_day = int(bar_date.replace("-", ""))
 
+        index_pct = change["index_pct"]
+        index_close = change["close"]
+        prev_close = change["prev_close"]
+        index_source = change["source"]
+        row_quote_source = "eod"
+        live_index = quote_source.index_quotes(live).get(defn["code"]) if realtime_ok else None
+        if live_index and live_index.get("pct") is not None:
+            index_pct = round(float(live_index["pct"]), 2)
+            index_close = live_index.get("last")
+            prev_close = live_index.get("prev_close")
+            index_source = "realtime"
+            row_quote_source = "realtime"
+            if live.get("quote_ts"):
+                bar_date = live["quote_ts"][:10]
+
         counts = None
         member_source = "none"
         block_name = None
-        members = overrides.get(defn["code"])
-        if members:
+        live_members = quote_source.members_of(live, defn["code"]) if realtime_ok else []
+        members = live_members or overrides.get(defn["code"])
+        if live_members:
+            member_source = "realtime"
+        elif members:
             member_source = "config"
         else:
             block_name = _pick_block(blocks, item.get("block_name"), defn["blocks"])
             if block_name:
                 members = blocks.get(block_name) or []
                 member_source = "block_zs.dat"
-        if enabled and members and bar_day:
-            counts = _count_members(root, members, bar_day, cache, names)
+        if enabled and members:
+            if realtime_ok and index_pct is not None:
+                counts = _count_realtime_members(live["quotes"], members)
+            elif bar_day:
+                counts = _count_members(root, members, bar_day, cache, names)
         elif enabled and not members:
             warnings.append("%s 没有成分股名单（block_zs.dat 里找不到 %s）" % (defn["name"], "/".join(defn["blocks"])))
 
         etfs = []
-        for code, market, name in defn["etfs"]:
-            rows = read_day_tail(day_path(root, market, code), 2)
-            etfs.append(
-                {
-                    "code": code,
-                    "market": market,
-                    "name": name,
-                    "close": rows[-1][1] if rows else None,
-                    "pct": _pct(rows),
-                    "bar_date": _fmt_date(rows[-1][0]) if rows else None,
-                }
-            )
+        if tdx_ready:
+            for code, market, name in defn["etfs"]:
+                rows = read_day_tail(day_path(root, market, code), 2)
+                etfs.append(
+                    {
+                        "code": code,
+                        "market": market,
+                        "name": name,
+                        "close": rows[-1][1] if rows else None,
+                        "pct": _pct(rows),
+                        "bar_date": _fmt_date(rows[-1][0]) if rows else None,
+                    }
+                )
 
-        if enabled and not change["rows"]:
+        if enabled and not change["rows"] and row_quote_source != "realtime":
             warnings.append("%s 指数日线缺失（%s）" % (defn["name"], defn["code"]))
 
         snapshot["indices"].append(
@@ -746,10 +844,11 @@ def collect(
                 "market": defn["market"],
                 "enabled": bool(enabled),
                 "bar_date": bar_date,
-                "index_close": change["close"],
-                "prev_close": change["prev_close"],
-                "index_pct": change["index_pct"],
-                "index_source": change["source"],
+                "index_close": index_close,
+                "prev_close": prev_close,
+                "index_pct": index_pct,
+                "index_source": index_source,
+                "quote_source": row_quote_source,
                 "counts": counts,
                 "constituents": {
                     "source": member_source,
@@ -760,9 +859,19 @@ def collect(
             }
         )
 
-    snapshot["data_date"] = max(data_dates) if data_dates else None
-    snapshot["quote_mode"] = _quote_mode(snapshot["data_date"] or "", clock)
-    calendar = _load_calendar(root)
+    if realtime_ok and live.get("quote_ts"):
+        snapshot["data_date"] = live["quote_ts"][:10]
+        snapshot["quote_mode"] = "realtime"
+    else:
+        snapshot["data_date"] = max(data_dates) if data_dates else None
+        snapshot["quote_mode"] = _quote_mode(snapshot["data_date"] or "", clock)
+
+    if live.get("state") == quote_source.STATE_STALE:
+        warnings.append(_realtime_warning(live))
+    elif live.get("state") == quote_source.STATE_INVALID:
+        warnings.append(_realtime_warning(live))
+
+    calendar = _load_calendar(root) if tdx_ready else []
     snapshot["calendar_lag"] = _calendar_lag(calendar, snapshot["data_date"])
     snapshot["warnings"] = warnings[:WARN_LIMIT]
     return snapshot
@@ -829,6 +938,7 @@ def evaluate_index(item: dict, snap: Optional[dict]) -> dict:
         "prev_close": None,
         "bar_date": None,
         "index_source": None,
+        "quote_source": None,
         "counts": None,
         "shares": None,
         "thresholds": thresholds,
@@ -858,6 +968,7 @@ def evaluate_index(item: dict, snap: Optional[dict]) -> dict:
             "prev_close": snap.get("prev_close"),
             "bar_date": snap.get("bar_date"),
             "index_source": snap.get("index_source"),
+            "quote_source": snap.get("quote_source"),
             "etfs": snap.get("etfs") or [],
             "constituents": snap.get("constituents") or {"source": "none", "block": None, "members": 0},
         }
@@ -973,12 +1084,62 @@ def _note_text(row: dict) -> str:
 
 
 def freshness(snapshot: dict, now: Optional[dt.datetime] = None) -> dict:
-    """数据新鲜度：明确区分“今日收盘 / 盘中未更新 / 落后 N 个交易日”。"""
+    """数据新鲜度：实时 / 今日收盘 / 盘中未更新 / 落后 N 个交易日，逐档说清。
+
+    实时源可用时给 ``level=ok``；实时源过期/损坏时，**日线照旧可用**，但整体标成
+    ``warn``/``bad`` 并在 ``label`` 里写明“实时源停更、已回退日线”，页面据此不得把
+    旧值当实时。
+    """
     clock = now or _now()
-    data_date = (snapshot or {}).get("data_date")
-    session = (snapshot or {}).get("session_state") or _session_state(clock)
-    mode = (snapshot or {}).get("quote_mode") or _quote_mode(data_date or "", clock)
-    lag = (snapshot or {}).get("calendar_lag")
+    snapshot = snapshot or {}
+    live = snapshot.get("realtime") or {}
+    if snapshot.get("quote_mode") == "realtime" or live.get("state") == quote_source.STATE_FRESH:
+        age = live.get("age_seconds")
+        session = snapshot.get("session_state") or _session_state(clock)
+        label = "实时行情（金字塔）"
+        if age is not None:
+            label += " · %.0f 秒前更新" % age
+        if live.get("session_state") == "closed":
+            label += " · 休市"
+        return {
+            "data_date": snapshot.get("data_date"),
+            "quote_mode": "realtime",
+            "quote_mode_label": QUOTE_MODE_LABEL["realtime"],
+            "session_state": session,
+            "lag_trading_days": snapshot.get("calendar_lag"),
+            "is_stale": False,
+            "level": "ok",
+            "label": label,
+            "realtime_state": live.get("state"),
+            "realtime_age_seconds": age,
+            "realtime_label": live.get("state_label"),
+        }
+
+    base = _freshness_daily(snapshot, clock)
+    state = live.get("state")
+    if state in (quote_source.STATE_STALE, quote_source.STATE_INVALID):
+        age = live.get("age_seconds")
+        reason = live.get("reason") or ""
+        if state == quote_source.STATE_STALE:
+            head = "实时源停更（%s 秒前，阈值 %s 秒）" % (age, live.get("max_age"))
+        else:
+            head = "实时源不可用"
+        base["level"] = "bad" if state == quote_source.STATE_INVALID else ("bad" if base["is_stale"] else "warn")
+        base["label"] = "%s · 已回退日线：%s" % (head, base["label"])
+        base["realtime_reason"] = reason
+    elif state == quote_source.STATE_MISSING:
+        base["realtime_reason"] = live.get("reason") or ""
+    base["realtime_state"] = state
+    base["realtime_age_seconds"] = live.get("age_seconds")
+    base["realtime_label"] = live.get("state_label")
+    return base
+
+
+def _freshness_daily(snapshot: dict, clock: dt.datetime) -> dict:
+    data_date = snapshot.get("data_date")
+    session = snapshot.get("session_state") or _session_state(clock)
+    mode = snapshot.get("quote_mode") or _quote_mode(data_date or "", clock)
+    lag = snapshot.get("calendar_lag")
     today = clock.strftime("%Y-%m-%d")
     if not data_date:
         return {
@@ -1298,10 +1459,13 @@ def build_payload(
         if item not in warnings:
             warnings.append(item)
 
+    realtime_on = (snapshot.get("quote_source") or "") == "realtime"
     if not snapshot:
         status, message = "empty", "尚未采集：等待后台定时采集，或点「重新采集」/运行 scripts/breadth_cli.py scan"
     elif not fresh["data_date"]:
         status, message = "unavailable", "没有可用的日线数据，检查通达信目录与盘后下载"
+    elif summary["traded"] == 0 and realtime_on:
+        status, message = "empty", "实时行情已就绪，但成分股名单/报价缺失：等发布器补 members，或用 config/breadth_constituents.json"
     elif summary["traded"] == 0:
         status, message = "empty", "指数有数据，但成分股涨跌家数缺失（检查 block_zs.dat 或 breadth_constituents.json）"
     else:
@@ -1325,6 +1489,8 @@ def build_payload(
         "collected_at": snapshot.get("generated_at"),
         "quote_mode": fresh["quote_mode"],
         "quote_mode_label": fresh["quote_mode_label"],
+        "quote_source": snapshot.get("quote_source") or ("realtime" if fresh["quote_mode"] == "realtime" else "eod"),
+        "realtime": snapshot.get("realtime") or quote_source.summary(None),
         "freshness": fresh,
         "summary": summary,
         "indices": rows,
@@ -1338,7 +1504,9 @@ def build_payload(
             "enabled": bool(cfg.get("enabled", True)),
         },
         "scan": {
-            "interval_seconds": scan_interval_seconds(),
+            "interval_seconds": effective_interval(snapshot.get("realtime")),
+            "daily_interval_seconds": scan_interval_seconds(),
+            "realtime_interval_seconds": realtime_interval_seconds(),
             "enabled": scan_enabled(),
             "tdx_root": resolve_tdx_root(),
         },
@@ -1357,6 +1525,8 @@ def unavailable_payload(message: str = "市场温度数据不可读") -> dict:
         "collected_at": None,
         "quote_mode": "unknown",
         "quote_mode_label": QUOTE_MODE_LABEL["unknown"],
+        "quote_source": "eod",
+        "realtime": quote_source.summary(None),
         "freshness": {
             "data_date": None,
             "quote_mode": "unknown",
@@ -1372,7 +1542,9 @@ def unavailable_payload(message: str = "市场温度数据不可读") -> dict:
         "warnings": [message],
         "history": [],
         "config": {"source": "unknown", "path": str(config_dir() / CONFIG_FILENAME), "error": "", "updated_at": None, "enabled": True},
-        "scan": {"interval_seconds": scan_interval_seconds(), "enabled": scan_enabled(), "tdx_root": resolve_tdx_root()},
+        "scan": {"interval_seconds": scan_interval_seconds(), "daily_interval_seconds": scan_interval_seconds(),
+                 "realtime_interval_seconds": realtime_interval_seconds(), "enabled": scan_enabled(),
+                 "tdx_root": resolve_tdx_root()},
     }
 
 

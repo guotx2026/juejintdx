@@ -253,8 +253,11 @@ def create_app(db_path=None, start_broadcaster: bool = True, breadth_dir=None) -
     hub = StreamHub(resolved_db)
 
     async def breadth_loop() -> None:
-        """独立采集循环：只读日线 + 写 config/，异常不拖垮 Web。"""
-        interval = breadth.scan_interval_seconds()
+        """独立采集循环：只读日线 + 写 config/，异常不拖垮 Web。
+
+        间隔自适应：有新鲜实时快照时缩到几秒（默认 5 秒），否则回到 180 秒的日线节奏，
+        避免盘中还在按盘后频率刷「市场温度」。
+        """
         while True:
             try:
                 await asyncio.to_thread(
@@ -264,7 +267,7 @@ def create_app(db_path=None, start_broadcaster: bool = True, breadth_dir=None) -
                 raise
             except Exception:  # pragma: no cover - 依赖运行环境
                 LOGGER.exception("市场温度采集异常，下一轮重试")
-            await asyncio.sleep(interval)
+            await asyncio.sleep(breadth.effective_interval())
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):

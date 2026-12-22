@@ -1,7 +1,8 @@
 # 市场温度（冰点 / 沸点）监控
 
 指数涨跌幅 × 成分股涨跌家数的双状态监控：**涨跌家数**和**指数涨跌幅**两个条件同时满足，
-才把该指数标记为「冰点」或「沸点」。只读通达信本地日线，只写 `config/`，不碰 `trader_state.db`。
+才把该指数标记为「冰点」或「沸点」。实时快照可用时优先用金字塔实时行情、不可用时回退本地日线
+（见 [金字塔实时行情接入](pyramid-realtime.md)）；只写 `config/`，不碰 `trader_state.db`。
 
 - 页面：Web 控制台 →「市场温度」页签（`web/static/index.html`）
 - 后端：`readside/breadth.py` + `readside/webapp.py` 的四条只读接口
