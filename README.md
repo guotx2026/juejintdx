@@ -19,6 +19,7 @@
 | `scripts/diagnose_auto_picks.py` | 自动选股只读诊断：ZTHC 未更新、5 分钟/日线数据滞后，见 [接入说明](docs/integration/auto-picks.md) §7 |
 | `readside/breadth.py` | 市场温度：指数涨跌幅 × 成分股涨跌家数的冰点/沸点判定（只读 TDX 日线，只写 `config/`） |
 | `scripts/breadth_cli.py` | 市场温度 CLI：`scan / show / diagnose`，见 [接入说明](docs/integration/breadth-monitor.md) |
+| `scripts/probe_pyramid.py` | 金字塔券商版实时行情接入只读探测（目录/内嵌 Python/示例/配置 → JSON + TXT），见 [接入说明](docs/integration/pyramid-quote-probe.md) |
 | `signals.py` | 均线类信号纯函数（MA、金叉、死叉、MA30 向上） |
 | `tdx_blocks.py` | 通达信板块文件解析（blocknew 目录下的 .blk → 标的代码） |
 | `token.local.example` | token 配置模板，复制为 `token.local` 后填入 |
