@@ -4070,7 +4070,9 @@ function renderBreadthHeader() {
   const sourceNote = $("#bwSourceNote");
   if (sourceNote) {
     if (p && p.quote_source === "realtime") {
-      sourceNote.textContent = "数据源：金字塔实时行情（" + textOr(rt.source, "侧车快照") +
+      const srcName = rt.source === "selftest" || rt.source === "sidecar:selftest"
+        ? "自检快照（非真实行情）" : textOr(rt.source, "侧车快照");
+      sourceNote.textContent = "数据源：金字塔实时行情（" + srcName +
         " · " + textOr(String(rt.quote_ts || ""), "—") + " · " + bwFixed(rt.age_seconds, 0) + " 秒前）";
     } else if (rt.state === "stale" || rt.state === "invalid") {
       sourceNote.textContent = "数据源：通达信本地日线（实时源" +
