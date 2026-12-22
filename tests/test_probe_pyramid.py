@@ -155,6 +155,18 @@ class ProbePyramidTest(unittest.TestCase):
             json.dumps(stripped_second, ensure_ascii=False, sort_keys=True),
         )
 
+    def test_gbk_config_is_decoded(self):
+        # 真机上 *.ini 多为 GBK，不能被当成 UTF-16 或乱码
+        (self.root / "config" / "gbk.ini").write_bytes("[行情]\n数据源=1\nquote_enable=0\n".encode("gbk"))
+        report = self._run()
+        keys = {
+            key["key"]: key["state"]
+            for item in report["config_scan"]["files"]
+            for key in item["keys"]
+        }
+        self.assertEqual(keys.get("行情.数据源"), "on")
+        self.assertEqual(keys.get("行情.quote_enable"), "off")
+
     def test_refuses_report_dir_inside_probed_root(self):
         target = self.root / "logs"
         result = run_probe("--root", str(self.root), "--out", str(target))

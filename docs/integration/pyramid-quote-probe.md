@@ -6,7 +6,7 @@
 方案对比。**不猜 API**，探测不到的一律进「待确认」。
 
 - 脚本：`scripts/probe_pyramid.py`（纯标准库，Python 3.9+，目标 3.12）
-- 自测：`tests/test_probe_pyramid.py`（8 个用例：结构、脱敏、不写被探测目录、指纹稳定、拒绝不安全输出目录）
+- 自测：`tests/test_probe_pyramid.py`（9 个用例：结构、脱敏、GBK 配置、不写被探测目录、指纹稳定、拒绝不安全输出目录）
 - 后端现状：`readside/breadth.py` + `scripts/breadth_cli.py`，见 [市场温度监控](breadth-monitor.md)
 
 ---

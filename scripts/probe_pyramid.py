@@ -164,10 +164,15 @@ def _fmt_bytes(size) -> str:
 
 
 def _decode(blob: bytes) -> str:
-    for encoding in ("utf-8-sig", "gbk", "utf-16"):
+    # 先看 BOM，再按 UTF-8 → GB18030（GBK 超集）→ latin-1 兜底，避免把 GBK 当成 UTF-16
+    if blob.startswith(b"\xef\xbb\xbf"):
+        return blob.decode("utf-8-sig", "replace")
+    if blob.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return blob.decode("utf-16", "replace")
+    for encoding in ("utf-8", "gb18030"):
         try:
             return blob.decode(encoding)
-        except (UnicodeDecodeError, LookupError):
+        except UnicodeDecodeError:
             continue
     return blob.decode("latin-1", "replace")
 
