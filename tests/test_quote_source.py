@@ -256,5 +256,117 @@ class BreadthRealtimeTest(unittest.TestCase):
         self.assertAlmostEqual(row["shares"]["down"], 1.0)
 
 
+class SidecarFetchTest(unittest.TestCase):
+    """侧车取数：用假的 PythonApi 验证比例换算、缺失留空、ETF 代理、板块成分。"""
+
+    def setUp(self):
+        import importlib.util
+
+        path = ROOT / "scripts" / "quote_sidecar.py"
+        spec = importlib.util.spec_from_file_location("quote_sidecar_test", str(path))
+        self.sidecar = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.sidecar)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self._tmp.name)
+        (self.repo / "scripts").mkdir()
+        (self.repo / "scripts" / "quote_bridge.py").write_bytes(
+            (ROOT / "scripts" / "quote_bridge.py").read_bytes()
+        )
+        (self.repo / "readside").mkdir()
+        (self.repo / "readside" / "quote_source.py").write_bytes(
+            (ROOT / "readside" / "quote_source.py").read_bytes()
+        )
+        (self.repo / "run").mkdir()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _install_api(self, values, blocks=None):
+        """values: {金字塔代码: field14 原始值}；blocks: {板块名: [代码]}。"""
+        sidecar = self.sidecar
+        sidecar._API = {
+            "get_dynainf": lambda code, field: values.get(code),
+            "get_blocks": lambda name, flag: (blocks or {}).get(name),
+            "log_debug_info": lambda path, text: None,
+        }
+        sidecar.PYRAMID_API = True
+
+    def test_pct_scale_and_missing_fields(self):
+        self._install_api({"SH600000": -0.0196})
+        quotes, warnings = self.sidecar.fetch_quotes([("600000", "sh"), ("600519", "sh")])
+        self.assertEqual(len(quotes), 1)
+        self.assertEqual(quotes[0]["pct"], -1.96)
+        self.assertIsNone(quotes[0]["last"])
+        self.assertIsNone(quotes[0]["prev_close"])
+        self.assertTrue(any("1 只标的" in item for item in warnings))
+        self.assertTrue(any("最新价" in item for item in warnings))
+
+    def test_unit_guard_drops_suspicious_value(self):
+        self._install_api({"SH600000": 1.5})  # 1.5 若是百分数→150%，必须丢弃
+        quotes, warnings = self.sidecar.fetch_quotes([("600000", "sh")])
+        self.assertEqual(quotes, [])
+        self.assertTrue(any("单位" in item for item in warnings))
+
+    def test_index_proxy_uses_etf(self):
+        self._install_api({"SH000300": 0.0076, "SH510050": 0.015})  # 000016 缺失
+        warnings = []
+        quotes = self.sidecar.fetch_indices(warnings)
+        by_code = {item["code"]: item for item in quotes}
+        self.assertEqual(by_code["000300"]["pct"], 0.76)
+        self.assertNotIn("proxy", by_code["000300"])
+        self.assertEqual(by_code["000016"]["pct"], 1.5)
+        self.assertEqual(by_code["000016"]["proxy"], "etf:510050")
+        self.assertTrue(any("ETF 510050 代理" in item for item in warnings))
+        self.assertTrue(any("000688" in item for item in warnings))  # 科创50 两只 ETF 都没值
+
+    def test_members_from_pyramid_blocks(self):
+        self._install_api({}, blocks={"上证50": ["SH600000", "SZ000001", "SH600000"], "沪深300": ["SH600519"]})
+        warnings = []
+        members, block_warnings = self.sidecar.fetch_members(warnings)
+        warnings.extend(block_warnings)
+        self.assertEqual(len(members), 3)  # 去重后 2 + 1
+        first = [item for item in members if item["index_code"] == "000016"]
+        self.assertEqual({item["member_code"] for item in first}, {"600000", "000001"})
+        self.assertEqual({item["market"] for item in first}, {"sh", "sz"})
+        self.assertTrue(any("取不到成分" in item for item in warnings))
+
+    def test_publish_once_end_to_end(self):
+        self._install_api(
+            {
+                "SH000016": 0.012, "SH000300": 0.0076, "SH000688": -0.0265,
+                "SH000905": -0.0102, "SZ399006": 0.0042, "SZ399330": 0.0018,
+                "SH600000": -0.0196, "SH600519": -0.0132,
+            },
+            blocks={"上证50": ["SH600000"], "沪深300": ["SH600519"]},
+        )
+        log = self.sidecar.Logger(str(self.repo / "logs" / "quote_sidecar.log"))
+        bridge = self.sidecar._load_bridge(str(self.repo))
+        count = self.sidecar.publish_once(str(self.repo), bridge, log, sqlite=True)
+        self.assertEqual(count, 8)
+
+        snapshot = json.loads((self.repo / "run" / "quote_snapshot.json").read_text(encoding="utf-8"))
+        self.assertEqual(snapshot["source"], "pyramid:pythonapi")
+        self.assertTrue(snapshot["warnings"])
+        codes = {item["code"] for item in snapshot["quotes"]}
+        self.assertTrue({"1000016", "1000300", "1000688", "1000905", "0399006", "0399330"} <= codes)
+
+        from readside import quote_source
+
+        for name in ("quote_snapshot.json", "quote.sqlite"):
+            loaded = quote_source.load(path=self.repo / "run" / name)
+            self.assertEqual(loaded["state"], "fresh", loaded["reason"])
+            self.assertEqual(loaded["stats"]["indices"], 6)
+            self.assertEqual(len(loaded["members"]["000300"]), 1)
+            self.assertTrue(loaded["warnings"])
+
+    def test_publish_without_api_raises(self):
+        self.sidecar._API = {}
+        self.sidecar.PYRAMID_API = False
+        bridge = self.sidecar._load_bridge(str(self.repo))
+        log = self.sidecar.Logger(str(self.repo / "logs" / "x.log"))
+        with self.assertRaises(RuntimeError):
+            self.sidecar.publish_once(str(self.repo), bridge, log)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -290,6 +290,7 @@ def normalize(payload, now=None, seq=1, source=None, session_state=None, members
         "quote_ts": _fmt(quote_ts),
         "session_state": str(session_state or payload.get("session_state") or _session_state(clock))[:16],
         "seq": int(seq),
+        "warnings": [str(item)[:200] for item in (payload.get("warnings") or [])][:20],
         "quotes": [quotes[key] for key in sorted(quotes)],
         "members": [
             {"index_code": index_code, "member_code": member, "market": _market_name(member)}
@@ -348,6 +349,7 @@ def write_sqlite(snapshot, directory=None):
             "quote_ts": snapshot["quote_ts"],
             "session_state": snapshot["session_state"],
             "seq": str(snapshot["seq"]),
+            "warnings": json.dumps(snapshot.get("warnings") or [], ensure_ascii=False),
         }
         conn.executemany("INSERT INTO meta (key, value) VALUES (?, ?)", sorted(meta.items()))
         conn.executemany(

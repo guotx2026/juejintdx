@@ -1,30 +1,38 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""金字塔侧车发布器：在金字塔的内嵌 Python 里取行情 → 写快照文件。
+"""金字塔侧车发布器：以「金字塔 Python 策略」形态取行情 → 写快照文件。
 
-**这是唯一需要贴到金字塔侧的文件**（建议放 ``D:\\juejintdx\\scripts\\``，由金字塔的
-Python 策略/脚本入口执行，或直接用 ``Python\\python.exe`` 跑）。
-它不做交易、不读持仓、不写 ``trader_state.db``，只把行情写进 ``run/quote_snapshot.json``。
+实现依据是用户已在金字塔里跑通的参考实现 ``ETFStatus_jzt.py``（见
+``docs/integration/pyramid-realtime.md`` §2）。它证明可用的接口只有下面这几个：
 
-    :: 自检（不需要金字塔行情接口）：先验证写盘/读回链路
-    python scripts\\quote_sidecar.py --self-test
+* ``from PythonApi import *`` —— 金字塔注入的模块名就是 **PythonApi**；
+* ``get_dynainf(code, 14)`` —— 动态行情，字段 14 = **涨跌幅（小数，0.01 表示 1%）**；
+  code 用金字塔格式 ``SH510300`` / ``SZ159915``；
+* ``get_blocks(板块名, 1)`` —— 取板块成分股列表，元素同样是 ``SH600000`` 这种格式；
+* ``update_blocks(codes, 板块名)`` —— 建/改板块（参考实现用它建 ETF 板块，本侧车**不用**，
+  避免改动金字塔的板块配置）；
+* ``log_debug_info(路径, 文本)`` —— 金字塔日志。
 
-    :: 真实运行（API 确认后）：每 5 秒发布一次
-    python scripts\\quote_sidecar.py --interval 5
+生命周期也照参考实现对齐：
 
-为什么现在还不能直接取数
-------------------------
-第一阶段探测只证明了「金字塔带 CPython 3.7 + 完整 site-packages + Document\\Python 里有
-201 个策略文件」，**没有**证明可调用的函数名/返回值字段。按约定不猜 API，所以
-:func:`fetch_quotes` 保留为唯一待填函数：拿到 ``probe_pyramid_api.py`` 的结果后，在这里填
-3~8 行即可，其余管道不用改。
+* ``init(context)`` —— 启动时解析目录、准备日志、检查接口是否可见；
+* ``handle_bar(context)`` —— 金字塔按策略周期反复调用，**本模块自己按 ``REFRESH_SEC`` 节流**；
+* ``exit(context)`` —— 停止时落一条日志。
 
-运行约定
---------
-* 只写 ``<repo>\\run\\`` 与 ``<repo>\\logs\\``，不写金字塔安装目录；
-* 每次发布 = 一次原子替换（先写 ``.tmp`` 再 ``os.replace``），读端不会拿到半截文件；
-* 异常只记日志并跳过本轮，不退出循环、不影响宿主策略；
-* ``--once`` 适合先用金字塔的「运行一次」验证，``--interval`` 适合长驻。
+因此运行方式是：**把这个 .py 当策略脚本放进金字塔并启动**（或先用
+``Python\\python.exe`` 以 ``--once`` 跑一次验证），不需要额外的守护进程、不开端口。
+
+取不到的字段（最新价 / 昨收 / 成交量 / 成交额）一律留 ``None`` 并写进快照 ``warnings``，
+不用假值填充；涨跌幅单位若与参考实现不符（超过 A 股单日涨跌幅上限）整条丢弃并告警。
+
+    :: 不进金字塔也能自检
+    python scripts\\quote_sidecar.py --repo D:\\juejintdx --self-test
+
+    :: 进金字塔后：先在命令行验一次（需要 PythonApi 可用时才拿得到行情）
+    python scripts\\quote_sidecar.py --repo D:\\juejintdx --once
+
+边界：只写 ``<repo>\\run\\`` 与 ``<repo>\\logs\\``，不写金字塔安装目录、不改板块、不碰
+``trader_state.db``、不参与任何交易判断；异常只记日志，不向宿主抛。
 """
 
 from __future__ import annotations
@@ -39,56 +47,262 @@ import time
 import traceback
 
 DEFAULT_REPO = r"D:\juejintdx"
-INDEX_CODES = ("000016", "000300", "000688", "000905", "399006", "399330")
 MEMBERS_FILE = os.path.join("config", "breadth_constituents.json")
 LOG_MAX_BYTES = 2 * 1024 * 1024
 
+#: 涨跌幅换算：参考实现注释明确「API 返回小数（0.01=1%）」，所以 ×100。
+#: 若真机上发现 field 14 直接是百分数，把它改成 1.0 即可（见 docs §2.3）。
+PCT_SCALE = 100.0
+#: A 股单日涨跌幅上限 20%，换算后超过这个值说明单位或字段不对，宁可丢弃也不发错数。
+PCT_LIMIT = 21.0
+
+#: 6 个受监控指数 → 金字塔代码（市场前缀 + 6 位）
+INDEX_CODES = (
+    ("000016", "sh"),
+    ("000300", "sh"),
+    ("000688", "sh"),
+    ("000905", "sh"),
+    ("399006", "sz"),
+    ("399330", "sz"),
+)
+
+#: 指数取不到行情时的代理 ETF（参考实现里这 9 只都能正常取到涨跌幅）
+INDEX_PROXY_ETFS = {
+    "000016": (("510050", "sh"),),
+    "000300": (("510300", "sh"), ("159919", "sz")),
+    "000688": (("588000", "sh"), ("588080", "sh")),
+    "000905": (("510500", "sh"), ("159922", "sz")),
+    "399006": (("159915", "sz"),),
+    "399330": (("159901", "sz"),),
+}
+
+#: 指数 → 金字塔板块名候选（与参考实现里的 block 同名，与 readside/breadth.py 的别名一致）
+INDEX_BLOCKS = {
+    "000016": ("上证50", "上证50指数"),
+    "000300": ("沪深300", "沪深300指数"),
+    "000688": ("科创50", "科创板50"),
+    "000905": ("中证500", "中证500指数"),
+    "399006": ("创业板指", "创业板"),
+    "399330": ("深证100", "深证100R"),
+}
+
+#: 采样间隔（秒）：参考实现用 60 秒节流，实时场景收紧到 5 秒；实际粒度仍受金字塔
+#: 调用 handle_bar 的周期限制（1 分钟图 → 最快 1 分钟一次）。
+REFRESH_SEC = 5
+
+#: 金字塔注入的 API；不在金字塔里跑时保持空字典，所有取数函数会明确报「不可用」
+_API = {}
+PYRAMID_API = False
+try:  # pragma: no cover - 只有金字塔里才有这个模块
+    from PythonApi import get_blocks, get_dynainf, log_debug_info, update_blocks  # noqa: F401
+
+    _API = {
+        "get_dynainf": get_dynainf,
+        "get_blocks": get_blocks,
+        "log_debug_info": log_debug_info,
+        "update_blocks": update_blocks,
+    }
+    PYRAMID_API = True
+except Exception:  # ImportError 之外，金字塔启动早期也可能拿到半初始化的模块
+    _API = {}
+    PYRAMID_API = False
+
 
 # ---------------------------------------------------------------------------
-# 待确认：唯一需要按实际 API 填写的地方
+# 代码格式与单位
 # ---------------------------------------------------------------------------
 
 
-def fetch_quotes(codes):
-    """取一次行情快照，返回 ``[{"code": "600000", "market": "sh", "last": 10.1,
-    "prev_close": 10.0, "pct": 1.0}, ...]``。
+def pyramid_code(code6, market=None):
+    """``("510300", "sh")`` → ``"SH510300"``（参考实现里的写法）。"""
+    text = str(code6 or "").strip().upper()
+    if len(text) == 8 and text[:2] in ("SH", "SZ", "BJ"):
+        return text
+    if len(text) == 7 and text[0] in "012" and text[1:].isdigit():
+        prefix = {"1": "SH", "0": "SZ", "2": "BJ"}.get(text[0], "SH")
+        return prefix + text[1:]
+    market = str(market or "").lower()
+    prefix = {"sh": "SH", "sz": "SZ", "bj": "BJ"}.get(market)
+    if prefix is None:
+        prefix = "SH" if text[:1] == "6" else "SZ"
+    return prefix + text
 
-    ``codes`` 是 6 位代码列表（6 个指数 + 成分股，去重后可能有几千只）。
-    返回里至少要有 ``code`` 与 ``last``/``pct`` 之一，字段名会由
-    ``quote_bridge.normalize`` 再做一次宽松归一。
 
-    现在**故意留空**：在确认金字塔 Python API 之前，任何实现都是猜测。
-    需要确认的三件事（拿到 ``docs/integration/pyramid-realtime.md`` §3 的结果就能填）：
+def split_code(raw):
+    """金字塔代码 → ``(6 位代码, market)``；无法识别返回 ``("", "")``。"""
+    text = str(raw or "").strip().upper()
+    if len(text) == 8 and text[:2] in ("SH", "SZ", "BJ"):
+        return text[2:], text[:2].lower()
+    if len(text) == 7 and text[0] in "012" and text[1:].isdigit():
+        return text[1:], {"1": "sh", "0": "sz", "2": "bj"}[text[0]]
+    if len(text) == 6 and text.isdigit():
+        return text, "sh" if text[0] == "6" else "sz"
+    return "", ""
 
-    1. 模块名与导入方式（``import xxx`` 还是金字塔注入的内建模块）；
-    2. 批量取快照的函数名与参数（一次能给多少只标的）；
-    3. 返回对象的字段名（最新价 / 昨收 / 涨跌幅）。
 
-    填好后删掉下面这行 ``raise``，直接返回列表即可。
+def _pct_value(raw):
+    """field 14 → 百分数；返回 ``(pct, reason)``，reason 非空表示这条不可用。"""
+    if raw is None:
+        return None, "空值"
+    try:
+        number = float(raw)
+    except (TypeError, ValueError):
+        return None, "非数值"
+    if number != number:  # NaN
+        return None, "NaN"
+    pct = number * PCT_SCALE
+    if abs(pct) > PCT_LIMIT:
+        return None, "单位可疑(%.4f→%+.2f%%)" % (number, pct)
+    return round(pct, 4), ""
+
+
+# ---------------------------------------------------------------------------
+# 取数（参考实现的两个函数）
+# ---------------------------------------------------------------------------
+
+
+def _require(name):
+    func = _API.get(name)
+    if func is None:
+        raise RuntimeError(
+            "金字塔接口 %s 不可用：本脚本需要在金字塔里以 Python 策略方式运行（或金字塔的 "
+            "python.exe 能 import PythonApi）" % name
+        )
+    return func
+
+
+def fetch_quotes(pairs):
+    """取一次涨跌快照。
+
+    ``pairs``：``[(6 位代码, market), ...]``，前 6 个是受监控指数。
+    返回 ``(quotes, warnings)``；取不到的条目直接不出现（不填假值）。
     """
-    raise RuntimeError(
-        "fetch_quotes 尚未接入：先用 probe_pyramid_api.py 确认金字塔 Python API，"
-        "再在这里填 3~8 行（细节见 docs/integration/pyramid-realtime.md §3）"
-    )
+    get_dynainf = _require("get_dynainf")
+    quotes = []
+    warnings = []
+    empty = 0
+    bad_unit = 0
+
+    for code6, market in pairs:
+        pct, reason = _pct_value(_safe_dynainf(get_dynainf, pyramid_code(code6, market)))
+        if pct is None:
+            if reason == "单位可疑" or reason.startswith("单位可疑"):
+                bad_unit += 1
+            else:
+                empty += 1
+            continue
+        quotes.append(
+            {
+                "code": code6,
+                "market": market,
+                "name": "",
+                "last": None,       # field 14 只有涨跌幅，最新价留空
+                "prev_close": None,  # 昨收同样取不到
+                "pct": pct,
+                "volume": None,
+                "amount": None,
+                "ts": "",
+            }
+        )
+
+    if empty:
+        warnings.append("%d 只标的 get_dynainf(code, 14) 返回空/异常，已按缺失处理" % empty)
+    if bad_unit:
+        warnings.append(
+            "%d 只标的涨跌幅超出 ±%d%%，疑似单位不符（field 14 可能已是百分数）；"
+            "确认后可把 PCT_SCALE 改为 1.0" % (bad_unit, int(PCT_LIMIT))
+        )
+    warnings.append("最新价/昨收/成交量/成交额未取：参考实现只用 field 14（涨跌幅），这些字段号未确认")
+    return quotes, warnings
+
+
+def _safe_dynainf(get_dynainf, code):
+    try:
+        return get_dynainf(code, 14)
+    except Exception:
+        return None
+
+
+def fetch_indices(warnings):
+    """6 个指数：先用指数代码取，取不到再用参考实现验证过的 ETF 代理。"""
+    get_dynainf = _require("get_dynainf")
+    quotes = []
+    for code6, market in INDEX_CODES:
+        pct, _reason = _pct_value(_safe_dynainf(get_dynainf, pyramid_code(code6, market)))
+        entry = {
+            "code": code6,
+            "market": market,
+            "name": "",
+            "last": None,
+            "prev_close": None,
+            "pct": pct,
+            "volume": None,
+            "amount": None,
+            "ts": "",
+        }
+        if pct is None:
+            for etf6, etf_market in INDEX_PROXY_ETFS.get(code6, ()):
+                etf_pct, _etf_reason = _pct_value(_safe_dynainf(get_dynainf, pyramid_code(etf6, etf_market)))
+                if etf_pct is not None:
+                    entry["pct"] = etf_pct
+                    entry["proxy"] = "etf:" + etf6
+                    warnings.append("指数 %s 取不到行情，改用 ETF %s 代理（涨跌幅同源）" % (code6, etf6))
+                    break
+            else:
+                warnings.append("指数 %s 与其代理 ETF 都取不到涨跌幅，本轮不计入" % code6)
+                continue
+        quotes.append(entry)
+    return quotes
+
+
+def fetch_members(warnings):
+    """用 ``get_blocks(板块名, 1)`` 取 6 个指数的成分股（参考实现同一套板块名）。"""
+    get_blocks = _require("get_blocks")
+    members = []
+    for index_code, names in sorted(INDEX_BLOCKS.items()):
+        found = None
+        used = ""
+        for name in names:
+            try:
+                got = get_blocks(name, 1)
+            except Exception as exc:
+                warnings.append("get_blocks(%s) 失败：%s" % (name, exc))
+                got = None
+            if got:
+                found = got
+                used = name
+                break
+        if not found:
+            warnings.append("板块 %s 取不到成分（%s）" % (index_code, "/".join(names)))
+            continue
+        seen = set()
+        for raw in found:
+            code6, market = split_code(raw)
+            if not code6 or code6 in seen:
+                continue
+            seen.add(code6)
+            members.append({"index_code": index_code, "member_code": code6, "market": market})
+        warnings.append("指数 %s 成分来自金字塔板块「%s」：%d 只" % (index_code, used, len(seen)))
+    return members, warnings
 
 
 # ---------------------------------------------------------------------------
-# 管道
+# 管道：归一 + 原子写盘
 # ---------------------------------------------------------------------------
 
 
 def _load_bridge(repo):
     path = os.path.join(repo, "scripts", "quote_bridge.py")
     if not os.path.isfile(path):
-        raise RuntimeError("找不到发布器 pipe：%s" % path)
+        raise RuntimeError("找不到发布器管道：%s" % path)
     spec = importlib.util.spec_from_file_location("juejintdx_quote_bridge", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def _load_members(repo):
-    """成分股名单：优先 ``config/breadth_constituents.json``；没有就只发 6 个指数。"""
+def _load_members_file(repo):
+    """本地成分名单兜底：``{"000300": ["1600000", ...]}``。"""
     path = os.path.join(repo, MEMBERS_FILE)
     if not os.path.isfile(path):
         return [], path
@@ -106,20 +320,75 @@ def _load_members(repo):
     return members, path
 
 
-def collect_codes(members):
-    codes = list(INDEX_CODES)
-    seen = set(codes)
+def collect_pairs(members):
+    """指数 + 成分股 → 去重后的 ``[(code6, market)]``（指数在前）。"""
+    pairs = list(INDEX_CODES)
+    seen = set(code for code, _market in pairs)
     for item in members:
-        code = str(item.get("member_code") or "")
-        if len(code) == 7 and code[0] in "012":
-            code = code[1:]
-        if len(code) == 6 and code.isdigit() and code not in seen:
-            seen.add(code)
-            codes.append(code)
-    return codes
+        code6, market = split_code(item.get("member_code"))
+        if not code6 or code6 in seen:
+            continue
+        seen.add(code6)
+        pairs.append((code6, market or "sh"))
+    return pairs
+
+
+def _next_seq(repo, bridge):
+    path = os.path.join(repo, "run", "quote_snapshot.json")
+    return bridge._next_seq(path) if hasattr(bridge, "_next_seq") else 1
+
+
+def publish_once(repo, bridge, log, sqlite=True):
+    """取一次 → 归一 → 原子写；返回发布条数（0 表示本轮没有可用行情）。"""
+    if not PYRAMID_API:
+        raise RuntimeError("当前进程里没有 PythonApi：请在金字塔里以 Python 策略方式运行本脚本")
+
+    warnings = []
+    block_members, _block_warnings = fetch_members(warnings)
+    local_members, local_path = _load_members_file(repo)
+    if not block_members and local_members:
+        warnings.append("金字塔板块取不到成分，改用本地名单：%s" % local_path)
+    members = block_members or local_members
+
+    quotes = fetch_indices(warnings)
+    pairs = collect_pairs(members)
+    fetched, quote_warnings = fetch_quotes(pairs)
+    warnings.extend(quote_warnings)
+
+    # 指数字段以 fetch_indices 为准（含 ETF 代理逻辑），成分股用 fetch_quotes 的结果
+    index_set = set(code for code, _market in INDEX_CODES)
+    merged = list(quotes) + [item for item in fetched if item["code"] not in index_set]
+
+    snapshot, report = bridge.normalize(
+        {
+            "source": "pyramid:pythonapi",
+            "quote_ts": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "quotes": merged,
+            "members": members,
+            "warnings": warnings,
+        },
+        seq=_next_seq(repo, bridge),
+        members_extra=[],
+    )
+    if not snapshot["quotes"]:
+        log.write("[跳过] 本轮没有可用行情（接口返回空）")
+        return 0
+    out_dir = os.path.join(repo, "run")
+    json_path = bridge.write_json(snapshot, out_dir)
+    if sqlite:
+        bridge.write_sqlite(snapshot, out_dir)
+    log.write(
+        "[发布] %d 条行情 / %d 条成分映射 / seq=%d / 告警 %d 条 → %s"
+        % (report["quotes"], report["members"], report["seq"], len(warnings), json_path)
+    )
+    for item in warnings[:4]:
+        log.write("  · " + str(item))
+    return report["quotes"]
 
 
 class Logger(object):
+    """同时写本地日志和金字塔日志（后者没有就跳过）。"""
+
     def __init__(self, path):
         self.path = path
         try:
@@ -142,44 +411,39 @@ class Logger(object):
                 handle.write(line + "\n")
         except OSError:
             pass
+        api_log = _API.get("log_debug_info")
+        if api_log is not None:
+            try:
+                api_log(self.path, text)
+            except Exception:
+                pass
 
 
-def publish_once(repo, bridge, log, sqlite=False, dry_run=False):
-    members, members_path = _load_members(repo)
-    codes = collect_codes(members)
-    if dry_run:
-        log.write("[dry-run] 将请求 %d 只标的（6 指数 + %d 成分股），名单：%s" % (len(codes), len(codes) - 6, members_path))
-        return 0
-    raw = fetch_quotes(codes)
-    snapshot, report = bridge.normalize({"source": "pyramid:python", "quotes": raw}, seq=_next_seq(repo, bridge),
-                                        members_extra=members)
-    if not snapshot["quotes"]:
-        log.write("[跳过] 本轮没有可用行情")
-        return 1
-    out_dir = os.path.join(repo, "run")
-    json_path = bridge.write_json(snapshot, out_dir)
-    if sqlite:
-        bridge.write_sqlite(snapshot, out_dir)
-    log.write("[发布] %d 条行情 / %d 条成分映射 / seq=%d → %s"
-              % (report["quotes"], report["members"], report["seq"], json_path))
-    return 0
+def resolve_repo(path=None):
+    for candidate in (path, os.environ.get("JUEJINTDX_HOME"), DEFAULT_REPO):
+        text = str(candidate or "").strip().strip('"')
+        if text and os.path.isdir(text):
+            return os.path.abspath(text)
+    return os.path.abspath(".")
 
 
-def _next_seq(repo, bridge):
-    path = os.path.join(repo, "run", "quote_snapshot.json")
-    return bridge._next_seq(path) if hasattr(bridge, "_next_seq") else 1
+# ---------------------------------------------------------------------------
+# 自检（不需要金字塔）
+# ---------------------------------------------------------------------------
 
 
 def self_test(repo, bridge, log):
-    """不需要金字塔：造一份快照，再用消费端读回，验证链路。"""
-    now = dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
+    now = dt.datetime.now()
     stamp = now.strftime("%Y-%m-%d %H:%M:%S")
     quotes = [
-        {"code": "000300", "market": "sh", "name": "沪深300", "last": 3980.12, "prev_close": 3950.0, "pct": 0.76, "ts": stamp},
-        {"code": "600000", "market": "sh", "name": "浦发银行", "last": 10.0, "prev_close": 10.2, "pct": -1.96, "ts": stamp},
+        {"code": "000300", "market": "sh", "name": "沪深300", "last": None, "prev_close": None,
+         "pct": -1.21, "ts": stamp},
+        {"code": "600000", "market": "sh", "name": "浦发银行", "last": None, "prev_close": None,
+         "pct": -1.96, "ts": stamp},
     ]
     snapshot, report = bridge.normalize(
-        {"source": "sidecar:selftest", "quote_ts": stamp, "quotes": quotes},
+        {"source": "sidecar:selftest", "quote_ts": stamp, "quotes": quotes,
+         "warnings": ["自检快照：涨跌幅为构造值，不代表行情"]},
         seq=1,
         members_extra=[{"index_code": "000300", "member_code": "600000"}],
     )
@@ -195,52 +459,129 @@ def self_test(repo, bridge, log):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     loaded = module.load(path=json_path)
-    log.write("[自检] 读回 state=%s age=%s quotes=%s indices=%s reason=%s"
-              % (loaded["state"], loaded["age_seconds"], loaded["stats"]["quotes"],
-                 loaded["stats"]["indices"], loaded["reason"] or "-"))
+    log.write(
+        "[自检] 读回 state=%s age=%s quotes=%s indices=%s reason=%s"
+        % (loaded["state"], loaded["age_seconds"], loaded["stats"]["quotes"],
+           loaded["stats"]["indices"], loaded["reason"] or "-")
+    )
     return 0 if loaded["state"] == "fresh" and loaded["stats"]["quotes"] >= 2 else 1
+
+
+# ---------------------------------------------------------------------------
+# 金字塔策略入口（与参考实现一致）
+# ---------------------------------------------------------------------------
+
+
+def init(context):
+    """金字塔策略初始化：只准备目录与日志，不取数、不改板块。"""
+    repo = resolve_repo(getattr(context, "quote_repo", None))
+    context.quote_repo = repo
+    context.quote_log = Logger(os.path.join(repo, "logs", "quote_sidecar.log"))
+    context.quote_last = 0.0
+    context.quote_bridge = None
+    log = context.quote_log
+    log.write("========== 市场温度侧车启动 ==========")
+    log.write("repo   = " + repo)
+    log.write("run    = " + os.path.join(repo, "run"))
+    log.write("PythonApi 可见 = " + ("是" if PYRAMID_API else "否（本轮不会取数）"))
+    try:
+        context.quote_bridge = _load_bridge(repo)
+    except Exception as exc:
+        log.write("[致命] 加载发布器失败：%s" % exc)
+    try:
+        os.makedirs(os.path.join(repo, "run"))
+    except OSError:
+        pass
+
+
+def handle_bar(context):
+    """金字塔按策略周期回调；本函数按 REFRESH_SEC 节流，异常不外抛。"""
+    repo = getattr(context, "quote_repo", None) or resolve_repo()
+    log = getattr(context, "quote_log", None) or Logger(os.path.join(repo, "logs", "quote_sidecar.log"))
+    bridge = getattr(context, "quote_bridge", None)
+    if bridge is None:
+        try:
+            bridge = context.quote_bridge = _load_bridge(repo)
+        except Exception as exc:
+            log.write("[跳过] 发布器不可用：%s" % exc)
+            return
+    now_ts = time.time()
+    if now_ts - float(getattr(context, "quote_last", 0.0) or 0.0) < REFRESH_SEC:
+        return
+    context.quote_last = now_ts
+    try:
+        publish_once(repo, bridge, log, sqlite=True)
+    except Exception as exc:
+        # 行情接口抖一下只跳过本轮，绝不把异常抛回宿主策略
+        log.write("[失败] %s" % exc)
+
+
+def exit(context):
+    log = getattr(context, "quote_log", None)
+    if log is not None:
+        log.write("市场温度侧车停止")
+
+
+# ---------------------------------------------------------------------------
+# 独立运行（验证 / 自检）
+# ---------------------------------------------------------------------------
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="金字塔侧车发布器（只写 run/ 快照，不碰交易）",
+        description="金字塔行情侧车发布器（策略形态：init/handle_bar/exit；支持独立自检）",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    parser.add_argument("--repo", default=DEFAULT_REPO, help="juejintdx 部署目录")
-    parser.add_argument("--interval", type=float, default=5.0, help="发布间隔（秒），0 表示只跑一次")
-    parser.add_argument("--once", action="store_true", help="只发布一次就退出")
-    parser.add_argument("--sqlite", action="store_true", help="同时写 run/quote.sqlite")
-    parser.add_argument("--dry-run", action="store_true", help="只打印将要请求的标的，不取数")
+    parser.add_argument("--repo", default=None, help="juejintdx 部署目录（默认 D:\\juejintdx）")
+    parser.add_argument("--interval", type=float, default=0.0, help="独立运行的循环间隔（秒），0 只跑一次")
+    parser.add_argument("--once", action="store_true", help="只发布一次")
     parser.add_argument("--self-test", action="store_true", help="不取数，自检写盘/读回")
+    parser.add_argument("--dry-run", action="store_true", help="只打印将请求的标的与接口可用性")
+    parser.add_argument("--api-check", action="store_true", help="打印 PythonApi 里可见的函数名")
     args = parser.parse_args(argv)
 
-    log = Logger(os.path.join(args.repo, "logs", "quote_sidecar.log"))
+    repo = resolve_repo(args.repo)
+    log = Logger(os.path.join(repo, "logs", "quote_sidecar.log"))
+
+    if args.api_check:
+        names = sorted(_API)
+        log.write("[检查] PythonApi 可见：%s" % ("、".join(names) if names else "无（不在金字塔进程里）"))
+        return 0 if names else 1
+
     try:
-        bridge = _load_bridge(args.repo)
-    except Exception as exc:  # 宿主进程里不能因为管道缺失而崩
-        log.write("[致命] 加载发布器失败：%s" % exc)
+        bridge = _load_bridge(repo)
+    except Exception as exc:
+        log.write("[致命] %s" % exc)
         return 2
 
     if args.self_test:
-        return self_test(args.repo, bridge, log)
+        return self_test(repo, bridge, log)
+
+    if args.dry_run:
+        local_members, path = _load_members_file(repo)
+        pairs = collect_pairs(local_members)
+        log.write("[dry-run] PythonApi=%s，将请求 %d 只（6 指数 + %d 成分/本地名单 %s）"
+                  % ("可见" if PYRAMID_API else "不可见", len(pairs), max(0, len(pairs) - 6), path))
+        return 0
 
     if args.once or args.interval <= 0:
         try:
-            return publish_once(args.repo, bridge, log, sqlite=args.sqlite, dry_run=args.dry_run)
+            count = publish_once(repo, bridge, log, sqlite=True)
+            return 0 if count else 1
         except Exception as exc:
             log.write("[失败] %s" % exc)
-            log.write(traceback.format_exc())
+            if args.once:
+                log.write(traceback.format_exc())
             return 1
 
-    log.write("[启动] 间隔 %.1f 秒，repo=%s" % (args.interval, args.repo))
+    log.write("[启动] 独立循环 %.1f 秒，repo=%s" % (args.interval, repo))
     while True:
         try:
-            publish_once(args.repo, bridge, log, sqlite=args.sqlite, dry_run=args.dry_run)
+            publish_once(repo, bridge, log, sqlite=True)
         except KeyboardInterrupt:
             log.write("[退出] 手动中断")
             return 0
         except Exception as exc:
-            # 行情接口抖一下就跳过本轮，绝不把异常抛回宿主
             log.write("[失败] %s" % exc)
         time.sleep(max(1.0, args.interval))
 

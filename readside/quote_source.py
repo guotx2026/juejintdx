@@ -314,6 +314,7 @@ def _empty(state: str, path: Path, reason: str = "", max_age: int = DEFAULT_MAX_
         "seq": None,
         "session_state": None,
         "max_age": max_age,
+        "warnings": [],
         "quotes": {},
         "members": {},
         "index_pcts": {},
@@ -360,10 +361,17 @@ def load(path=None, now=None, max_age=None) -> dict:
         age = 0
 
     normalized = _normalize(payload)
+    raw_warnings = payload.get("warnings")
+    if isinstance(raw_warnings, str):
+        try:
+            raw_warnings = json.loads(raw_warnings)
+        except ValueError:
+            raw_warnings = []
     out = _empty(STATE_FRESH, target, skew, limit)
     out.update(
         {
             "schema": schema,
+            "warnings": [str(item)[:200] for item in (raw_warnings or [])][:20],
             "source": str(payload.get("source") or "")[:64] or None,
             "published_at": _fmt_ts(published) if published else None,
             "quote_ts": _fmt_ts(quoted) if quoted else None,
@@ -421,6 +429,7 @@ def summary(payload: dict) -> dict:
         "seq",
         "session_state",
         "max_age",
+        "warnings",
     )
     out = {key: payload.get(key) for key in keys}
     out["stats"] = payload.get("stats") or {"quotes": 0, "members": 0, "indices": 0}

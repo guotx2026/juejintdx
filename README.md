@@ -20,7 +20,7 @@
 | `readside/breadth.py` | 市场温度：指数涨跌幅 × 成分股涨跌家数的冰点/沸点判定（实时快照优先，日线兜底，只写 `config/`） |
 | `scripts/breadth_cli.py` | 市场温度 CLI：`scan / show / diagnose`，见 [接入说明](docs/integration/breadth-monitor.md) |
 | `readside/quote_source.py` | 金字塔实时快照只读消费层：schema 校验、判活、降级，见 [接入说明](docs/integration/pyramid-realtime.md) |
-| `scripts/quote_sidecar.py` | 金字塔侧车发布器：在金字塔 Python 3.7 里取行情写 `run/`（`fetch_quotes` 待 API 确认） |
+| `scripts/quote_sidecar.py` | 金字塔侧车发布器（策略形态 `init/handle_bar/exit`）：`PythonApi.get_dynainf(code,14)` + `get_blocks` 取指数与成分股 → 写 `run/`，见 [接入说明](docs/integration/pyramid-realtime.md) |
 | `scripts/quote_bridge.py` | 行情归一/发布：`selftest`、`publish --input`、原子写 JSON/SQLite |
 | `scripts/probe_pyramid.py` | 金字塔券商版实时行情接入只读探测（目录/内嵌 Python/示例/配置 → JSON + TXT），见 [接入说明](docs/integration/pyramid-quote-probe.md) |
 | `scripts/probe_pyramid_api.py` | 第二轮只读探测：API 模块候选、策略入口、成分股名单来源，见 [接入说明](docs/integration/pyramid-realtime.md) §3 |

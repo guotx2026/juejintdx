@@ -866,7 +866,10 @@ def collect(
         snapshot["data_date"] = max(data_dates) if data_dates else None
         snapshot["quote_mode"] = _quote_mode(snapshot["data_date"] or "", clock)
 
-    if live.get("state") == quote_source.STATE_STALE:
+    if realtime_ok:
+        for note in (live.get("warnings") or [])[:2]:
+            warnings.append("实时源：%s" % note)
+    elif live.get("state") == quote_source.STATE_STALE:
         warnings.append(_realtime_warning(live))
     elif live.get("state") == quote_source.STATE_INVALID:
         warnings.append(_realtime_warning(live))
