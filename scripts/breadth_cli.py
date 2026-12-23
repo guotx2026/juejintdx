@@ -32,7 +32,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from readside import breadth  # noqa: E402
 
-STATUS_MARK = {"ice": "冰点", "boil": "沸点", "normal": "正常", "unknown": "缺失", "disabled": "停用"}
+STATUS_MARK = {"ice": "冰点保持", "boil": "沸点保持", "normal": "未触发", "unknown": "缺失", "disabled": "停用"}
 
 
 def _dump(payload: dict) -> None:

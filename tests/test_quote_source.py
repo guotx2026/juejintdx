@@ -249,7 +249,7 @@ class BreadthRealtimeTest(unittest.TestCase):
 
         snapshot = breadth.collect(tdx_root=str(self.base / "no-tdx"))
         cfg = breadth.load_config()["config"]
-        rows = breadth.evaluate_all(cfg, snapshot)
+        rows = breadth.evaluate_all(cfg, snapshot, allow_transition=True)
         row = [item for item in rows if item["code"] == "000300"][0]
         self.assertEqual(row["status"], "ice")
         self.assertEqual(row["counts"]["down"], 10)

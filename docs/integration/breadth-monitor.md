@@ -1,7 +1,8 @@
 # 市场温度（冰点 / 沸点）监控
 
 指数涨跌幅 × 成分股涨跌家数的双状态监控：**涨跌家数**和**指数涨跌幅**两个条件同时满足，
-才把该指数标记为「冰点」或「沸点」。实时快照可用时优先用金字塔实时行情、不可用时回退本地日线
+才把该指数标记为「冰点」或「沸点」，并且**触发后锁存保持**（换日不重置），直到反向信号或解除阈值。
+实时快照可用时优先用金字塔实时行情、不可用时回退本地日线
 （见 [金字塔实时行情接入](pyramid-realtime.md)）；只写 `config/`，不碰 `trader_state.db`。
 
 - 页面：Web 控制台 →「市场温度」页签（`web/static/index.html`）
@@ -18,13 +19,15 @@
 | R1 | 关注清单里的指数逐个显示自身涨跌幅 | P0 | 6 个指数各显示涨跌幅，与通达信当日涨跌幅一致（误差 ≤ 0.01%） |
 | R2 | 显示成分股上涨 / 平盘 / 下跌家数 | P0 | 家数合计 = 成员数 − 停牌 − 无前收 − 缺文件，且与占比条一致 |
 | R3 | 冰点 / 沸点双条件触发，阈值按指数单独可配 | P0 | 改阈值后立即生效；等于阈值时即触发（含等号） |
-| R4 | 两个状态一眼能分清 | P0 | 除颜色外还有文字（冰点/沸点/正常）、方向符号（▼/▲）、边框样式（虚线/实线）差异 |
+| R4 | 两个状态一眼能分清 | P0 | 除颜色外还有文字（冰点保持中/沸点保持中/未触发）、方向符号（▼/▲）、边框样式（虚线/实线）差异 |
 | R5 | 数据新鲜度显式展示，不拿盘后数据冒充实时 | P0 | 页头常驻「数据日期 / 采集时间 / 口径」，盘后或盘中未更新时给黄/红提示 |
-| R6 | 状态切换留痕 | P1 | `config/breadth_history.jsonl` 每次变化一条，同状态重复采集不写 |
+| R6 | 状态切换留痕 | P1 | `config/breadth_history.jsonl` 记录触发/解除/反向切换事件，同状态重复采集不写，并带 reason（反向触发 / 解除阈值 / 手动） |
 | R7 | 阈值可在页面上改，只写配置文件 | P1 | 保存后 `config/breadth.json` 更新，`trader_state.db` 的 mtime 不变 |
 | R8 | 异常降级：无数据 / 部分指数 / 配置缺失或损坏 | P0 | 页面不白屏、无 JS 异常，缺失项显示「数据缺失」并给出原因 |
 | R9 | 不影响策略进程 | P0 | 不 import 策略模块、不写状态库、不新增常驻服务 |
 | R10 | 行业维度下钻（按 `tdxhy.cfg` 行业统计涨跌） | P2 | 本期不做，避免扩大范围；需要时再单独立项 |
+| R11 | 事件式锁存：触发后保持、不随行情自动回正常 | P0 | 换日/重启/条件消失都不重置；只有反向触发、解除阈值或手动解除才离开，且落到 `breadth_state.json` 的 `latch` |
+| R12 | 有效覆盖门槛，避免开盘报价不全误判 | P0 | 有报价成分 / 有效成员 < 门槛（默认 80%）时判「数据未就绪」，页面标注且不触发也不解除 |
 
 ## 2. 关注清单（用户提供的图）→ 监控对象
 
@@ -70,6 +73,37 @@
 - **冰点 / 沸点同时命中**（阈值设置互相矛盾时）：按冰点计，并在卡片里注明「阈值设置互相冲突」。
 - 阈值全部可在页面上改，保存到 `config/breadth.json`；不写状态库、不需要重启服务（读接口每次按当前配置重算）。
 
+### 3.1 状态机：事件式锁存（触发后保持）
+
+口径已与用户确认：**触发后保持，不随行情自动回正常，换日/开盘也不重置**，只有反向信号才离开。
+
+```
+状态 ∈ { normal（未触发）, ice（冰点保持中）, boil（沸点保持中） }
+
+normal --冰点条件满足--> ice        （事件 trigger，reason=condition）
+normal --沸点条件满足--> boil       （事件 trigger，reason=condition）
+ice    --沸点条件满足--> boil       （事件 switch，reason=reverse，反向触发）
+boil   --冰点条件满足--> ice        （事件 switch，reason=reverse，反向触发）
+ice    --解除阈值满足--> normal      （事件 release，reason=release_threshold）
+boil   --解除阈值满足--> normal      （事件 release，reason=release_threshold）
+ice/boil --页面「手动解除」--> normal（事件 release，reason=manual）
+其余情况一律保持（含条件不再满足、换日、重启 Web）
+```
+
+- **同一点位语义**：冰点/沸点同时命中仍按冰点，与 §3 旧口径一致。
+- **解除阈值（可选，按指数配置）**：
+  - 冰点保持中：`上涨占比 ≥ X%` 且 `指数涨跌幅 ≥ +Y%` → 回正常；
+  - 沸点保持中：`下跌占比 ≥ X%` 且 `指数涨跌幅 ≤ -Y%` → 回正常；
+  - 默认 `X = 60%`、`Y = 0`（Y=0 表示只看方向）；配置项留空（`null`）= 只认反向触发，不做阈值解除。
+- **有效覆盖门槛**：`有报价成分 / 有效成员 < min_coverage`（默认 80%）时判「数据未就绪」，
+  **既不触发也不解除**，卡片明确标注覆盖比例与门槛，避免开盘头几分钟报价不全导致误判。
+- **持久化**：状态、触发时间、触发时的占比与指数涨跌幅写 `config/breadth_state.json` 顶层 `latch`；
+  重启 Web 后照旧读回来，换日不清零。旧版本只有 `last_status` 时自动迁移成锁存种子。
+- **留痕**：`config/breadth_history.jsonl` 只记 `trigger` / `release` / `switch` 三类事件，
+  同状态重复采集不写；每条带 `reason`（condition / reverse / release_threshold / manual）。
+- **读写边界**：GET `/api/breadth` 只展示已落盘状态（不产生事件）；采集循环（或保存阈值、手动解除）
+  才允许迁移并落盘。因此改阈值立即生效，但不需要重新扫盘。
+
 ## 4. 数据口径（做到哪一步就标到哪一步）
 
 | 项目 | 结论 | 说明 |
@@ -95,9 +129,9 @@
 | --- | --- |
 | `readside/breadth.py` | 配置读写、TDX 日线读取、成分股统计、判定、留痕、接口数据组装 |
 | `scripts/breadth_cli.py` | `scan` / `show` / `diagnose`，可挂计划任务 |
-| `tests/test_breadth.py` | 27 个用例：口径、阈值边界、切换留痕、配置降级、接口本机限制 |
-| `config/breadth.json` | 阈值配置（页面保存；缺失时用内置默认值） |
-| `config/breadth_state.json` | 最近一次采集快照（页面读它，不重新扫盘） |
+| `tests/test_breadth.py` | 33 个用例：口径、阈值边界、锁存状态机、覆盖门槛、切换留痕、配置降级、接口本机限制 |
+| `config/breadth.json` | 阈值配置（触发阈值 + 解除阈值 + 覆盖门槛；页面保存，缺失时用内置默认值） |
+| `config/breadth_state.json` | 最近一次采集快照 + 锁存表 `latch`（状态/触发时间/触发时占比与指数涨跌/释放时间） |
 | `config/breadth_history.jsonl` | 状态切换留痕（JSONL，超 2000 行自动保留最近 600 行） |
 | `config/breadth_constituents.json` | 可选：成分股名单覆盖，`{"000300": ["1600000", ...]}` |
 
@@ -111,16 +145,23 @@
 | GET | `/api/breadth/config` | 阈值表单视图（含 `defaults`） |
 | POST | `/api/breadth/config` | 保存阈值，**仅本机回环**；只写 `config/breadth.json` |
 | POST | `/api/breadth/refresh` | 立即采集一次，**仅本机回环**；10 秒节流 + 跨进程单飞 |
+| POST | `/api/breadth/latch` | 手动解除锁存，**仅本机回环**；body `{"code":"000300"}` 或 `{}`（全部）；只写 `config/` |
 
 `indices[]` 关键字段：
 
 ```
-status        ice | boil | normal | unknown | disabled
+status        ice | boil | normal | unknown | disabled（ice/boil 表示「保持中」）
 index_pct     指数涨跌幅，百分数（-1.83 表示 -1.83%）
 counts        up / down / flat / traded / suspended / no_prev / missing / st / members
 shares        up / down / flat 占比（小数，0.903 = 90.3%）
 conditions    ice[] / boil[]，每条含 label / actual / threshold / op / ok
 thresholds    ice{down_share_pct, index_pct, down_count} / boil{up_share_pct, index_pct, up_count}
+ready         本轮是否满足覆盖门槛（false → 数据未就绪，不触发也不解除）
+coverage      有报价成分 / 有效成员（0~1）
+min_coverage  本指数的覆盖门槛（0~1）
+hold          锁存信息：state / since / since_date / duration_hours / cross_days / trigger{at,index_pct,up_share,down_share,traded,members} / released_at
+release       ice{enabled,ok,share_pct,index_pct,conditions,progress{label,actual_pct,need_pct}}、boil 对称
+latch_event   本轮产生的迁移事件（trigger / release / switch；GET 恒为空）
 etfs[]        跟踪 ETF 的 code / name / pct
 constituents  source（block_zs.dat | config | none）/ block / members
 freshness     data_date / quote_mode / session_state / lag_trading_days / is_stale / level / label
@@ -187,10 +228,12 @@ cd /d D:\juejintdx
 | 检查项 | 期望 |
 | --- | --- |
 | 页头 | 「数据日期 + 采集时间 + 新鲜度徽标」；盘后为绿色「今日收盘数据」，盘中未更新为红色「盘中 · 日线仍停在 X（非实时）」 |
-| 每张卡片 | 指数涨跌幅（红涨绿跌）、上涨/平盘/下跌家数、三色占比条、状态徽标、冰点/沸点两条条件逐条「命中/未中」、阈值数值、跟踪 ETF 涨跌、成分来源 |
-| 两个状态 | 冰点＝虚线边框+▼+「冰点」；沸点＝实心红底+▲+「沸点」；正常＝灰底+「正常」——不看颜色也能区分 |
+| 每张卡片 | 指数涨跌幅（红涨绿跌）、上涨/平盘/下跌家数、三色占比条、状态徽标（冰点保持中/沸点保持中/未触发）、锁存时长（「已持续 N 小时」/「跨日第 N 天」）、解除阈值进度（「上涨占比 48.0% / 需 60.0%」）、冰点/沸点两条条件逐条「命中/未中」、阈值数值、跟踪 ETF 涨跌、成分来源 |
+| 两个状态 | 冰点＝虚线边框+▼+「冰点保持中」；沸点＝实心红底+▲+「沸点保持中」；未触发＝灰底+「未触发」——不看颜色也能区分 |
+| 锁存 | 触发后即使行情回落/换日，状态仍是「保持中」；点卡片「手动解除」才回「未触发」，并新增一条 reason=手动 的解除记录 |
+| 覆盖未就绪 | 把大部分成分股 `.day` 删掉再采集 | 卡片标「数据未就绪：有报价成分 X% < 门槛 80%」，状态不触发也不解除 |
 | 阈值设置 | 改一个值 → 保存 → 配置文件更新、卡片与汇总立即按新阈值重算；填 200 这类越界值会被拦下并标红 |
-| 切换记录 | 改变状态后新增一条（`旧状态 → 新状态`）；状态不变时重复采集不新增 |
+| 切换记录 | 新增一条时区分「触发 / 解除 / 反向切换」并给出 reason；状态不变时重复采集不新增 |
 | 无异常 | 打开页面、切页签、保存、重新采集，控制台不出现 JS 异常 |
 
 盘后自动采集：默认由 Web 进程每 180 秒跑一次。若希望只在收盘后跑一次，可关掉内置采集并挂计划任务：
@@ -211,7 +254,7 @@ schtasks /Create /TN "juejintdx-breadth" /SC WEEKLY /D MON,TUE,WED,THU,FRI /ST 1
 | 无数据 | 临时把 `BREADTH_TDX` 指到不存在的目录后重启 | 页头红色「尚无行情数据」，卡片「数据缺失」，提示条说明原因，无 JS 异常 |
 | 只有部分指数 | 删掉某几个指数 `.day`（或换台没下全数据的机器） | 缺失的显示「数据缺失」，其余正常；汇总里缺失计数 +1 |
 | 阈值边界 | 把某指数冰点占比调到正好等于当日下跌占比、指数阈值调到正好等于当日涨跌幅 | 状态变「冰点」（含等号） |
-| 状态切换 | 把阈值调回宽松方向再采集 | 切换记录新增 `冰点 → 正常`，重复采集不再新增 |
+| 状态切换 | 把阈值调回宽松方向再采集 | 已触发的保持态**不**回落；要回正常需满足解除阈值或点「手动解除」，此时记录一条 `解除` |
 | 配置损坏 | 把 `config\breadth.json` 改成 `{broken` | 页面黄色提示「阈值配置文件损坏，已回落内置默认值」，卡片仍可看 |
 | 配置缺失 | 删掉 `config\breadth.json` | 走内置默认阈值，提示「配置文件不存在」 |
 | 不影响策略 | 检查 `trader_state.db` 的 mtime | 保存阈值 / 采集前后 mtime 不变（只读连接、不写库） |

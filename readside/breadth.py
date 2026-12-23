@@ -73,13 +73,38 @@ STATUS_NORMAL = "normal"
 STATUS_UNKNOWN = "unknown"
 STATUS_DISABLED = "disabled"
 STATUS_LABEL = {
-    STATUS_ICE: "冰点",
-    STATUS_BOIL: "沸点",
-    STATUS_NORMAL: "正常",
+    STATUS_ICE: "冰点保持中",
+    STATUS_BOIL: "沸点保持中",
+    STATUS_NORMAL: "未触发",
     STATUS_UNKNOWN: "数据缺失",
     STATUS_DISABLED: "未启用",
 }
 STATUS_RANK = {STATUS_ICE: 0, STATUS_BOIL: 1, STATUS_NORMAL: 2, STATUS_UNKNOWN: 3, STATUS_DISABLED: 4}
+
+# --- 事件式状态机（锁存 + 反向解除）----------------------------------------
+#: 触发后保持的状态集合；一旦进入，只有「反向触发」或「解除阈值」才离开，
+#: 换日/开盘/行情回落都不重置。
+HOLD_STATES = (STATUS_ICE, STATUS_BOIL)
+EVENT_TRIGGER = "trigger"
+EVENT_RELEASE = "release"
+EVENT_SWITCH = "switch"
+REASON_CONDITION = "condition"
+REASON_REVERSE = "reverse"
+REASON_RELEASE = "release_threshold"
+REASON_MANUAL = "manual"
+REASON_LABEL = {
+    REASON_CONDITION: "条件满足",
+    REASON_REVERSE: "反向触发",
+    REASON_RELEASE: "解除阈值",
+    REASON_MANUAL: "手动",
+}
+EVENT_LABEL = {EVENT_TRIGGER: "触发", EVENT_RELEASE: "解除", EVENT_SWITCH: "反向切换"}
+#: 解除阈值默认：上涨/下跌占比 ≥ 60% 且 指数涨跌 ≥ ±0%（Y=0 表示只看方向）。
+DEFAULT_RELEASE_SHARE = 0.60
+DEFAULT_RELEASE_PCT = 0.0
+#: 有效覆盖门槛：有报价成分 / 有效成员 低于它就判「数据未就绪」，不触发也不解除。
+DEFAULT_MIN_COVERAGE = 0.80
+MIN_COVERAGE_FLOOR = 0.30
 
 QUOTE_MODE_LABEL = {
     "realtime": "金字塔实时行情",
@@ -266,6 +291,12 @@ def _default_index_config(defn: dict) -> dict:
         "block_name": None,
         "ice": {"down_share": defn["ice"]["down_share"], "index_pct": defn["ice"]["index_pct"], "down_count": None},
         "boil": {"up_share": defn["boil"]["up_share"], "index_pct": defn["boil"]["index_pct"], "up_count": None},
+        # 解除阈值：留空（null）= 只认「反向触发」，不做阈值解除
+        "release": {
+            "ice": {"up_share": DEFAULT_RELEASE_SHARE, "index_pct": DEFAULT_RELEASE_PCT},
+            "boil": {"down_share": DEFAULT_RELEASE_SHARE, "index_pct": -DEFAULT_RELEASE_PCT},
+        },
+        "min_coverage": None,
     }
 
 
@@ -274,6 +305,7 @@ def default_config() -> dict:
         "version": 1,
         "updated_at": None,
         "enabled": True,
+        "min_coverage": DEFAULT_MIN_COVERAGE,
         "indices": [_default_index_config(defn) for defn in INDEX_DEFS],
     }
 
@@ -304,6 +336,59 @@ def _count(value) -> Optional[int]:
     return int(min(100000, round(number)))
 
 
+def _coverage_value(value, fallback) -> float:
+    """覆盖门槛：接受 0~1 或 0~100，收敛到 [0.3, 1]。"""
+    number = _as_float(value)
+    if number is None:
+        return fallback
+    if number > 1:
+        number = number / 100.0
+    return round(min(1.0, max(MIN_COVERAGE_FLOOR, number)), 4)
+
+
+def _share_pick(raw: dict, key: str, base):
+    """解除阈值的占比：``key`` 显式出现且为空 → None（只认反向触发）。"""
+    if key not in raw:
+        return base
+    value = raw.get(key)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return _share(value, base if base is not None else DEFAULT_RELEASE_SHARE)
+
+
+def _pct_pick(raw: dict, key: str, base, negative: bool):
+    if key not in raw:
+        return base
+    value = raw.get(key)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    number = _as_float(value)
+    if number is None:
+        return None
+    if negative:
+        return round(min(0.0, max(-30.0, -abs(number))), 2)
+    return round(max(0.0, min(30.0, abs(number))), 2)
+
+
+def _normalize_release(raw, defn: dict, base: Optional[dict]) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    base = base if isinstance(base, dict) else {}
+    ice_raw = raw.get("ice") if isinstance(raw.get("ice"), dict) else {}
+    boil_raw = raw.get("boil") if isinstance(raw.get("boil"), dict) else {}
+    base_ice = base.get("ice") if isinstance(base.get("ice"), dict) else {}
+    base_boil = base.get("boil") if isinstance(base.get("boil"), dict) else {}
+    return {
+        "ice": {
+            "up_share": _share_pick(ice_raw, "up_share", base_ice.get("up_share", DEFAULT_RELEASE_SHARE)),
+            "index_pct": _pct_pick(ice_raw, "index_pct", base_ice.get("index_pct", DEFAULT_RELEASE_PCT), False),
+        },
+        "boil": {
+            "down_share": _share_pick(boil_raw, "down_share", base_boil.get("down_share", DEFAULT_RELEASE_SHARE)),
+            "index_pct": _pct_pick(boil_raw, "index_pct", base_boil.get("index_pct", -DEFAULT_RELEASE_PCT), True),
+        },
+    }
+
+
 def _normalize_index(raw: dict, defn: dict, current: Optional[dict] = None) -> dict:
     """把任意来源的单条配置收敛成合法结构；缺失字段回落到默认值。"""
     base = current or _default_index_config(defn)
@@ -329,6 +414,8 @@ def _normalize_index(raw: dict, defn: dict, current: Optional[dict] = None) -> d
             "index_pct": _index_pct(boil_raw.get("index_pct", base_boil.get("index_pct")), defn["boil"]["index_pct"], STATUS_BOIL),
             "up_count": _count(boil_raw.get("up_count", base_boil.get("up_count"))),
         },
+        "release": _normalize_release(raw.get("release"), defn, base.get("release")),
+        "min_coverage": _coverage_value(raw.get("min_coverage"), base.get("min_coverage")),
     }
 
 
@@ -355,10 +442,18 @@ def normalize_config(raw, current: Optional[dict] = None) -> dict:
             )
         )
     enabled = raw.get("enabled", True if not isinstance(current, dict) else current.get("enabled", True))
+    fallback_cov = (current or {}).get("min_coverage", DEFAULT_MIN_COVERAGE) if isinstance(current, dict) else DEFAULT_MIN_COVERAGE
+    min_coverage = _coverage_value(raw.get("min_coverage"), fallback_cov)
+    if "min_coverage" in raw and raw.get("min_coverage") is None:
+        min_coverage = DEFAULT_MIN_COVERAGE
+    for item in indices:
+        if item.get("min_coverage") is None:
+            item["min_coverage"] = min_coverage
     return {
         "version": 1,
         "updated_at": raw.get("updated_at") or (current or {}).get("updated_at"),
         "enabled": bool(enabled) if isinstance(enabled, bool) else True,
+        "min_coverage": min_coverage,
         "indices": indices,
     }
 
@@ -913,8 +1008,152 @@ def _share_pct(value) -> Optional[float]:
     return None if number is None else round(number * 100.0, 1)
 
 
-def evaluate_index(item: dict, snap: Optional[dict]) -> dict:
-    """单指数判定：涨跌家数条件 + 指数涨跌幅条件同时满足才触发。"""
+def _coverage_ratio(counts) -> Optional[float]:
+    """有报价成分 / 有效成员；返回 0~1，无法计算时 None。"""
+    if not isinstance(counts, dict):
+        return None
+    members = int(counts.get("members") or 0)
+    if members <= 0:
+        return None
+    traded = int(counts.get("traded") or 0)
+    return round(min(1.0, float(traded) / members), 4)
+
+
+def _release_rule(item: dict, side: str) -> dict:
+    rel = item.get("release") if isinstance(item.get("release"), dict) else {}
+    raw = rel.get(side) if isinstance(rel.get(side), dict) else {}
+    key = "up_share" if side == "ice" else "down_share"
+    share = _as_float(raw.get(key))
+    pct = _as_float(raw.get("index_pct"))
+    return {
+        "share": None if share is None else round(min(1.0, max(0.05, share)), 4),
+        "index_pct": pct,
+    }
+
+
+def _release_eval(rule: dict, direction: str, shares, index_pct) -> dict:
+    """解除阈值判定：``up`` 解除冰点，``down`` 解除沸点。"""
+    share = rule.get("share")
+    need_pct = rule.get("index_pct")
+    enabled = share is not None or need_pct is not None
+    label = "上涨占比" if direction == "up" else "下跌占比"
+    actual = (shares or {}).get("up" if direction == "up" else "down")
+    actual_pct = _share_pct(actual)
+    need_share_pct = _share_pct(share) if share is not None else None
+    conditions = []
+    if share is not None:
+        conditions.append(_condition("release_share", label, actual_pct, need_share_pct, ">=", "%"))
+    if need_pct is not None:
+        target = abs(need_pct) if direction == "up" else -abs(need_pct)
+        conditions.append(
+            _condition("release_index_pct", "指数涨跌", index_pct, target,
+                       ">=" if direction == "up" else "<=", "%")
+        )
+    return {
+        "enabled": bool(enabled),
+        "ok": bool(enabled and conditions and all(cond["ok"] for cond in conditions)),
+        "conditions": conditions,
+        "share_pct": need_share_pct,
+        "index_pct": None if need_pct is None else round(need_pct, 2),
+        "progress": {"label": label, "actual_pct": actual_pct, "need_pct": need_share_pct},
+    }
+
+
+def _next_hold(prev, ice_hit: bool, boil_hit: bool, release_ice: bool, release_boil: bool):
+    """锁存状态机：返回 ``(新状态, 事件)``；事件为空表示保持。
+
+    * 正常 + 条件 → 触发（冰点/沸点同时命中时按冰点，沿用旧口径）；
+    * 冰点保持 + 沸点条件 → 反向切换；沸点保持对称；
+    * 保持中命中解除阈值 → 回正常；
+    * 其余情况一律保持，**换日/行情回落都不重置**。
+    """
+    prev = prev if prev in HOLD_STATES or prev == STATUS_NORMAL else STATUS_NORMAL
+    if prev == STATUS_ICE:
+        if boil_hit:
+            return STATUS_BOIL, EVENT_SWITCH
+        if release_ice:
+            return STATUS_NORMAL, EVENT_RELEASE
+        return STATUS_ICE, ""
+    if prev == STATUS_BOIL:
+        if ice_hit:
+            return STATUS_ICE, EVENT_SWITCH
+        if release_boil:
+            return STATUS_NORMAL, EVENT_RELEASE
+        return STATUS_BOIL, ""
+    if ice_hit:
+        return STATUS_ICE, EVENT_TRIGGER
+    if boil_hit:
+        return STATUS_BOIL, EVENT_TRIGGER
+    return STATUS_NORMAL, ""
+
+
+def _parse_time(value) -> Optional[dt.datetime]:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = dt.datetime.fromisoformat(text)
+    except ValueError:
+        for pattern in ("%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S"):
+            try:
+                parsed = dt.datetime.strptime(text, pattern)
+                break
+            except ValueError:
+                continue
+        else:
+            return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=_tz())
+
+
+def _hold_live(entry: Optional[dict], clock: dt.datetime) -> dict:
+    """把持久化的锁存记录换算成页面要的持续时长 / 跨日天数。"""
+    entry = entry if isinstance(entry, dict) else {}
+    since = _parse_time(entry.get("since"))
+    since_date = entry.get("since_date") or (since.strftime("%Y-%m-%d") if since else None)
+    hours = None
+    if since is not None:
+        hours = round(max(0.0, (clock - since).total_seconds()) / 3600.0, 1)
+    cross_days = None
+    if since_date:
+        try:
+            cross_days = (clock.date() - dt.date.fromisoformat(since_date)).days + 1
+        except ValueError:
+            cross_days = None
+    return {
+        "state": entry.get("state"),
+        "since": entry.get("since"),
+        "since_date": since_date,
+        "duration_hours": hours,
+        "cross_days": cross_days,
+        "trigger": entry.get("trigger") or {},
+        "released_at": entry.get("released_at"),
+    }
+
+
+def _hold_note(row: dict) -> str:
+    pct = row.get("index_pct")
+    shares = row.get("shares") or {}
+    pct_text = "—" if pct is None else "%+.2f%%" % pct
+    if shares:
+        return "指数 %s · 上涨 %.1f%% / 下跌 %.1f%%" % (pct_text, shares["up"] * 100, shares["down"] * 100)
+    return "指数 %s" % pct_text
+
+
+def evaluate_index(
+    item: dict,
+    snap: Optional[dict],
+    hold: Optional[dict] = None,
+    now: Optional[dt.datetime] = None,
+    allow_transition: bool = False,
+) -> dict:
+    """单指数判定（事件式锁存）。
+
+    ``allow_transition=False`` 时只按已持久化的锁存状态展示（GET 用，不产生新事件）；
+    采集/保存阈值时才置 True，由 :func:`_record_latch` 落盘并留痕。
+    """
+    clock = now or _now()
     defn = DEF_BY_CODE[item["code"]]
     thresholds = {
         "ice": {
@@ -928,6 +1167,10 @@ def evaluate_index(item: dict, snap: Optional[dict]) -> dict:
             "up_count": item["boil"].get("up_count"),
         },
     }
+    release_rules = {"ice": _release_rule(item, "ice"), "boil": _release_rule(item, "boil")}
+    min_coverage = _as_float(item.get("min_coverage"))
+    if min_coverage is None:
+        min_coverage = DEFAULT_MIN_COVERAGE
     row = {
         "code": defn["code"],
         "name": defn["name"],
@@ -948,18 +1191,41 @@ def evaluate_index(item: dict, snap: Optional[dict]) -> dict:
         "conditions": {"ice": [], "boil": []},
         "etfs": [],
         "constituents": {"source": "none", "block": None, "members": 0},
+        "ready": False,
+        "coverage": None,
+        "min_coverage": min_coverage,
+        "hold": _hold_live(hold, clock),
+        "latch_event": "",
+        "release": {
+            "ice": _release_eval(release_rules["ice"], "up", None, None),
+            "boil": _release_eval(release_rules["boil"], "down", None, None),
+        },
         "defaults": {
             "ice": {"down_share_pct": _share_pct(defn["ice"]["down_share"]), "index_pct": defn["ice"]["index_pct"]},
             "boil": {"up_share_pct": _share_pct(defn["boil"]["up_share"]), "index_pct": defn["boil"]["index_pct"]},
+            "release": {
+                "ice": {"up_share_pct": _share_pct(DEFAULT_RELEASE_SHARE), "index_pct": DEFAULT_RELEASE_PCT},
+                "boil": {"down_share_pct": _share_pct(DEFAULT_RELEASE_SHARE), "index_pct": -DEFAULT_RELEASE_PCT},
+            },
+            "min_coverage_pct": _share_pct(DEFAULT_MIN_COVERAGE),
         },
     }
     if not item.get("enabled", True):
         row["status_note"] = "该指数未启用监控"
         return row
+
+    prev_state = (hold or {}).get("state")
+    prev_state = prev_state if prev_state in HOLD_STATES else STATUS_NORMAL
+
     if not snap:
-        row["status"] = STATUS_UNKNOWN
-        row["status_label"] = STATUS_LABEL[STATUS_UNKNOWN]
-        row["status_note"] = "尚未采集到该指数的日线数据"
+        if hold:
+            row["status"] = prev_state
+            row["status_label"] = STATUS_LABEL[prev_state]
+            row["status_note"] = "数据未就绪（没有行情快照）：保持上次状态，不触发也不解除"
+        else:
+            row["status"] = STATUS_UNKNOWN
+            row["status_label"] = STATUS_LABEL[STATUS_UNKNOWN]
+            row["status_note"] = "尚未采集到该指数的日线数据"
         return row
 
     counts = snap.get("counts")
@@ -996,15 +1262,37 @@ def evaluate_index(item: dict, snap: Optional[dict]) -> dict:
                 "flat": round(row["counts"]["flat"] / traded, 4),
             }
 
-    missing_reason = []
-    if index_pct is None:
-        missing_reason.append("指数涨跌幅缺失")
-    if not row["shares"]:
-        missing_reason.append("成分股涨跌家数缺失")
-    if missing_reason:
-        row["status"] = STATUS_UNKNOWN
-        row["status_label"] = STATUS_LABEL[STATUS_UNKNOWN]
-        row["status_note"] = "、".join(missing_reason)
+    coverage = _coverage_ratio(row["counts"])
+    row["coverage"] = coverage
+    if coverage is None and not row["shares"]:
+        if hold:
+            row["status"] = prev_state
+            row["status_label"] = STATUS_LABEL[prev_state]
+            row["status_note"] = "数据未就绪（指数或成分股家数缺失）：保持上次状态，不触发也不解除"
+        else:
+            row["status"] = STATUS_UNKNOWN
+            row["status_label"] = STATUS_LABEL[STATUS_UNKNOWN]
+            row["status_note"] = "指数涨跌幅或成分股家数缺失"
+        return row
+
+    ready = coverage is not None and coverage >= min_coverage and index_pct is not None and bool(row["shares"])
+    row["ready"] = bool(ready)
+    row["release"] = {
+        "ice": _release_eval(release_rules["ice"], "up", row["shares"], index_pct),
+        "boil": _release_eval(release_rules["boil"], "down", row["shares"], index_pct),
+    }
+
+    if not ready:
+        row["status"] = prev_state if hold else STATUS_NORMAL
+        row["status_label"] = STATUS_LABEL[row["status"]]
+        reasons = []
+        if coverage is None:
+            reasons.append("成分家数未知")
+        elif coverage < min_coverage:
+            reasons.append("有报价成分覆盖 %.1f%% < %.0f%%" % (coverage * 100, min_coverage * 100))
+        if index_pct is None:
+            reasons.append("指数涨跌幅缺失")
+        row["status_note"] = "数据未就绪（%s）：不触发也不解除，维持上次状态" % "、".join(reasons or ["样本不足"])
         return row
 
     down_share_pct = _share_pct(row["shares"]["down"])
@@ -1027,20 +1315,65 @@ def evaluate_index(item: dict, snap: Optional[dict]) -> dict:
     boil_hit = all(cond["ok"] for cond in boil_conditions)
     if ice_hit and boil_hit:
         # 阈值互相矛盾时冰点优先，并在说明里点出来，避免页面出现两个状态。
-        row["status"] = STATUS_ICE
-        row["status_label"] = STATUS_LABEL[STATUS_ICE]
-        row["status_note"] = "冰点 / 沸点阈值同时命中（阈值设置互相冲突），按冰点计"
-    elif ice_hit:
-        row["status"] = STATUS_ICE
-        row["status_label"] = STATUS_LABEL[STATUS_ICE]
-        row["status_note"] = _note_text(row)
-    elif boil_hit:
-        row["status"] = STATUS_BOIL
-        row["status_label"] = STATUS_LABEL[STATUS_BOIL]
-        row["status_note"] = _note_text(row)
+        ice_hit, boil_hit = True, False
+
+    new_state, event = _next_hold(prev_state, ice_hit, boil_hit,
+                                  row["release"]["ice"]["ok"], row["release"]["boil"]["ok"])
+    row["status"] = new_state
+    row["status_label"] = STATUS_LABEL[new_state]
+    if event and not allow_transition:
+        # GET 只展示已持久化状态：若此刻会变化，先透出「待下一轮生效」，不改写状态
+        row["status"] = prev_state
+        row["status_label"] = STATUS_LABEL[prev_state]
+        new_state = prev_state
+        event = ""
+
+    if event == EVENT_TRIGGER:
+        row["latch_event"] = event
+        if allow_transition:
+            row["hold"] = {
+                "state": new_state,
+                "since": _fmt_time(clock),
+                "since_date": clock.strftime("%Y-%m-%d"),
+                "duration_hours": 0.0,
+                "cross_days": 1,
+                "trigger": _trigger_payload(row, snap or {}, clock),
+                "released_at": None,
+            }
+        row["status_note"] = "%s条件满足 → 进入%s（%s）" % (
+            "冰点" if new_state == STATUS_ICE else "沸点",
+            STATUS_LABEL[new_state],
+            _hold_note(row),
+        )
+    elif event == EVENT_SWITCH:
+        row["latch_event"] = event
+        if allow_transition:
+            row["hold"] = {
+                "state": new_state,
+                "since": _fmt_time(clock),
+                "since_date": clock.strftime("%Y-%m-%d"),
+                "duration_hours": 0.0,
+                "cross_days": 1,
+                "trigger": _trigger_payload(row, snap or {}, clock),
+                "released_at": None,
+            }
+        row["status_note"] = "反向触发：%s → %s（%s）" % (
+            STATUS_LABEL[prev_state], STATUS_LABEL[new_state], _hold_note(row)
+        )
+    elif event == EVENT_RELEASE:
+        rule = row["release"]["ice"] if prev_state == STATUS_ICE else row["release"]["boil"]
+        progress = rule.get("progress") or {}
+        row["latch_event"] = event
+        row["status_note"] = "解除%s：%s %.1f%% ≥ %.0f%%%s" % (
+            STATUS_LABEL[prev_state],
+            progress.get("label") or "解除阈值",
+            progress.get("actual_pct") or 0.0,
+            progress.get("need_pct") or 0.0,
+            ("，指数 %+.2f%%" % index_pct) if index_pct is not None else "",
+        )
+    elif new_state in HOLD_STATES:
+        row["status_note"] = "保持中：%s（触发条件已不满足也不回落，等待反向信号或解除阈值）" % _hold_note(row)
     else:
-        row["status"] = STATUS_NORMAL
-        row["status_label"] = STATUS_LABEL[STATUS_NORMAL]
         row["status_note"] = _note_text(row)
     return row
 
@@ -1246,43 +1579,122 @@ def _append_history(entries: list, directory: Path) -> None:
     _atomic_write(path, "\n".join(lines) + "\n")
 
 
-def _record_changes(
+def _load_latch(snapshot: dict) -> dict:
+    """读出锁存表；旧版只有 ``last_status`` 时迁移成锁存种子，避免升级丢状态。"""
+    latch = snapshot.get("latch")
+    if isinstance(latch, dict) and latch:
+        return {str(code): entry for code, entry in latch.items() if isinstance(entry, dict)}
+    seeded = {}
+    last = snapshot.get("last_status")
+    if isinstance(last, dict):
+        since = snapshot.get("generated_at") or snapshot.get("data_date")
+        for code, state in last.items():
+            if state in HOLD_STATES:
+                seeded[str(code)] = {
+                    "state": state,
+                    "since": since,
+                    "since_date": (str(since)[:10] if since else snapshot.get("data_date")),
+                    "trigger": {"at": since, "data_date": snapshot.get("data_date"), "migrated": True},
+                    "released_at": None,
+                }
+    return seeded
+
+
+def _trigger_payload(row: dict, snapshot: dict, clock: dt.datetime) -> dict:
+    counts = row.get("counts") or {}
+    shares = row.get("shares") or {}
+    return {
+        "at": _fmt_time(clock),
+        "index_pct": row.get("index_pct"),
+        "up_share": shares.get("up"),
+        "down_share": shares.get("down"),
+        "traded": counts.get("traded"),
+        "members": counts.get("members"),
+        "quote_mode": snapshot.get("quote_mode"),
+        "data_date": snapshot.get("data_date"),
+    }
+
+
+def _record_latch(
     snapshot: dict,
     rows: list,
     directory: Path,
     clock: dt.datetime,
-    previous_last: Optional[dict] = None,
+    previous: Optional[dict] = None,
 ) -> list:
-    """对比上次状态，只把变化写进 breadth_history.jsonl。"""
-    last = snapshot.get("last_status")
-    last = dict(last) if isinstance(last, dict) else dict(previous_last or {})
+    """把本轮的状态迁移写进锁存表与 ``breadth_history.jsonl``。
+
+    只有 ``row["latch_event"]`` 非空（真正的进入/解除/反向切换）才留痕；
+    同状态重复采集不写，符合「事件式」口径。
+    """
+    latch = dict(previous) if isinstance(previous, dict) else _load_latch(snapshot)
+    last = dict(snapshot.get("last_status") or {})
     entries = []
+    now_text = _fmt_time(clock)
+    today = clock.strftime("%Y-%m-%d")
     for row in rows:
         if row["status"] == STATUS_DISABLED:
             continue
-        prev = last.get(row["code"])
-        if prev == row["status"]:
+        code = row["code"]
+        event = row.get("latch_event") or ""
+        last[code] = row["status"]
+        if not event:
             continue
-        if prev is None and row["status"] == STATUS_UNKNOWN:
-            continue
-        last[row["code"]] = row["status"]
-        entries.append(
-            {
-                "ts": _fmt_time(clock),
-                "data_date": snapshot.get("data_date"),
-                "code": row["code"],
-                "name": row["name"],
-                "from": prev,
-                "to": row["status"],
-                "from_label": STATUS_LABEL.get(prev, "") if prev else "首次采集",
-                "to_label": row["status_label"],
-                "index_pct": row.get("index_pct"),
-                "counts": row.get("counts"),
-                "shares": row.get("shares"),
-                "thresholds": row.get("thresholds"),
-                "note": row.get("status_note"),
+        old = latch.get(code) if isinstance(latch.get(code), dict) else {}
+        prev_state = old.get("state")
+        if event == EVENT_RELEASE:
+            reason = REASON_RELEASE
+        elif event == EVENT_SWITCH:
+            reason = REASON_REVERSE
+        else:
+            reason = REASON_CONDITION
+        entry = {
+            "ts": now_text,
+            "data_date": snapshot.get("data_date"),
+            "code": code,
+            "name": row["name"],
+            "event": event,
+            "event_label": EVENT_LABEL.get(event, event),
+            "reason": reason,
+            "reason_label": REASON_LABEL.get(reason, reason),
+            "from": prev_state,
+            "to": row["status"],
+            "from_label": STATUS_LABEL.get(prev_state, "") if prev_state else "首次采集",
+            "to_label": row["status_label"],
+            "hold": {
+                "since": old.get("since"),
+                "trigger": old.get("trigger") or {},
+            },
+            "index_pct": row.get("index_pct"),
+            "counts": row.get("counts"),
+            "shares": row.get("shares"),
+            "thresholds": row.get("thresholds"),
+            "release": row.get("release"),
+            "note": row.get("status_note"),
+        }
+        entries.append(entry)
+        if event == EVENT_RELEASE:
+            kept = dict(old)
+            kept.update(
+                {
+                    "state": STATUS_NORMAL,
+                    "since": now_text,
+                    "since_date": today,
+                    "released_at": now_text,
+                    "released_at_state": prev_state,
+                }
+            )
+            latch[code] = kept
+        else:
+            latch[code] = {
+                "state": row["status"],
+                "since": now_text,
+                "since_date": today,
+                "trigger": _trigger_payload(row, snapshot, clock),
+                "released_at": None,
+                "released_at_state": None,
             }
-        )
+    snapshot["latch"] = latch
     snapshot["last_status"] = last
     _append_history(entries, directory)
     return entries
@@ -1296,21 +1708,57 @@ def store_snapshot(snapshot: dict, rows: list, directory: Optional[os.PathLike |
 
 
 def summarize(rows: list) -> dict:
-    summary = {"ice": 0, "boil": 0, "normal": 0, "unknown": 0, "disabled": 0, "members": 0, "traded": 0}
+    summary = {
+        "ice": 0,
+        "boil": 0,
+        "normal": 0,
+        "unknown": 0,
+        "disabled": 0,
+        "members": 0,
+        "traded": 0,
+        "ready": 0,
+        "not_ready": 0,
+    }
     for row in rows:
         summary[row["status"]] = summary.get(row["status"], 0) + 1
         counts = row.get("counts") or {}
         summary["members"] += int(counts.get("members") or 0)
         summary["traded"] += int(counts.get("traded") or 0)
+        if row["status"] in (STATUS_DISABLED, STATUS_UNKNOWN):
+            continue
+        if row.get("ready"):
+            summary["ready"] += 1
+        else:
+            summary["not_ready"] += 1
     return summary
 
 
-def evaluate_all(config: dict, snapshot: dict) -> list:
+def evaluate_all(
+    config: dict,
+    snapshot: dict,
+    now: Optional[dt.datetime] = None,
+    allow_transition: bool = False,
+) -> list:
+    """按配置重算所有指数；``allow_transition=True`` 时才会产出迁移事件。"""
+    snapshot = snapshot or {}
     by_code = {}
-    for item in (snapshot or {}).get("indices") or []:
+    for item in snapshot.get("indices") or []:
         if isinstance(item, dict) and item.get("code"):
             by_code[str(item["code"])] = item
-    return [evaluate_index(item, by_code.get(item["code"])) for item in config.get("indices") or []]
+    latch = _load_latch(snapshot)
+    rows = []
+    for item in config.get("indices") or []:
+        entry = latch.get(str(item.get("code")))
+        rows.append(
+            evaluate_index(
+                item,
+                by_code.get(item["code"]),
+                hold=entry,
+                now=now,
+                allow_transition=allow_transition,
+            )
+        )
+    return rows
 
 
 # ---------------------------------------------------------------------------
@@ -1404,8 +1852,10 @@ def collect_and_store(
     try:
         previous = read_snapshot(directory)
         snapshot = collect(tdx_root=tdx_root, config=cfg, now=clock, directory=directory)
-        rows = evaluate_all(cfg, snapshot)
-        changes = _record_changes(snapshot, rows, target, clock, previous.get("last_status"))
+        # 锁存跨采集/跨重启/跨日继承：新快照不覆盖上一轮的锁存表
+        snapshot["latch"] = _load_latch(previous)
+        rows = evaluate_all(cfg, snapshot, now=clock, allow_transition=True)
+        changes = _record_latch(snapshot, rows, target, clock, snapshot["latch"])
         snapshot["config_source"] = loaded["meta"]["source"]
         store_snapshot(snapshot, rows, directory)
     except OSError as exc:
@@ -1429,17 +1879,86 @@ def collect_and_store(
 
 
 def reevaluate_and_store(directory: Optional[os.PathLike | str] = None, now: Optional[dt.datetime] = None) -> list:
-    """阈值改动后不重新扫盘，直接用已有快照重算状态并按需留痕。"""
+    """阈值改动后不重新扫盘，直接用已有快照重算状态并按需留痕、落盘。"""
+    clock = now or _now()
     target = config_dir(directory)
     snapshot = read_snapshot(directory)
     if not snapshot:
         return []
     cfg = load_config(directory)["config"]
-    rows = evaluate_all(cfg, snapshot)
-    changes = _record_changes(snapshot, rows, target, now or _now())
-    if changes:
-        store_snapshot(snapshot, rows, directory)
+    snapshot["latch"] = _load_latch(snapshot)
+    rows = evaluate_all(cfg, snapshot, now=clock, allow_transition=True)
+    changes = _record_latch(snapshot, rows, target, clock, snapshot["latch"])
+    store_snapshot(snapshot, rows, directory)
     return changes
+
+
+def manual_release(
+    code: Optional[str] = None,
+    directory: Optional[os.PathLike | str] = None,
+    now: Optional[dt.datetime] = None,
+) -> dict:
+    """手动解除锁存（reason=manual）：把指定指数或全部保持态置回正常并留痕。"""
+    clock = now or _now()
+    target = config_dir(directory)
+    snapshot = read_snapshot(directory)
+    if not snapshot:
+        return {"status": "empty", "message": "还没有采集快照，无法手动解除", "changes": 0}
+    latch = _load_latch(snapshot)
+    wanted = [str(code)] if code else list(latch.keys())
+    entries = []
+    now_text = _fmt_time(clock)
+    today = clock.strftime("%Y-%m-%d")
+    for item in wanted:
+        entry = latch.get(item)
+        if not isinstance(entry, dict) or entry.get("state") not in HOLD_STATES:
+            continue
+        prev_state = entry["state"]
+        kept = dict(entry)
+        kept.update(
+            {
+                "state": STATUS_NORMAL,
+                "since": now_text,
+                "since_date": today,
+                "released_at": now_text,
+                "released_at_state": prev_state,
+            }
+        )
+        latch[item] = kept
+        defn = DEF_BY_CODE.get(item) or {}
+        entries.append(
+            {
+                "ts": now_text,
+                "data_date": snapshot.get("data_date"),
+                "code": item,
+                "name": defn.get("name") or item,
+                "event": EVENT_RELEASE,
+                "event_label": EVENT_LABEL[EVENT_RELEASE],
+                "reason": REASON_MANUAL,
+                "reason_label": REASON_LABEL[REASON_MANUAL],
+                "from": prev_state,
+                "to": STATUS_NORMAL,
+                "from_label": STATUS_LABEL.get(prev_state, ""),
+                "to_label": STATUS_LABEL[STATUS_NORMAL],
+                "hold": {"since": entry.get("since"), "trigger": entry.get("trigger") or {}},
+                "index_pct": (entry.get("trigger") or {}).get("index_pct"),
+                "counts": None,
+                "shares": None,
+                "thresholds": None,
+                "note": "手动解除%s" % STATUS_LABEL.get(prev_state, ""),
+            }
+        )
+    if not entries:
+        return {"status": "noop", "message": "当前没有处于保持中的指数", "changes": 0}
+    last = dict(snapshot.get("last_status") or {})
+    for entry in entries:
+        last[entry["code"]] = STATUS_NORMAL
+    snapshot["latch"] = latch
+    snapshot["last_status"] = last
+    _append_history(entries, target)
+    rows = evaluate_all(load_config(directory)["config"], snapshot, now=clock, allow_transition=False)
+    store_snapshot(snapshot, rows, directory)
+    return {"status": "ok", "message": "已手动解除 %d 个指数" % len(entries), "changes": len(entries)}
 
 
 def build_payload(
@@ -1453,7 +1972,7 @@ def build_payload(
     cfg = loaded["config"]
     meta = loaded["meta"]
     snapshot = read_snapshot(directory)
-    rows = evaluate_all(cfg, snapshot)
+    rows = evaluate_all(cfg, snapshot, now=clock, allow_transition=False)
     summary = summarize(rows)
     fresh = freshness(snapshot, clock)
 
@@ -1513,6 +2032,19 @@ def build_payload(
             "enabled": scan_enabled(),
             "tdx_root": resolve_tdx_root(),
         },
+        "state_machine": {
+            "style": "latching",
+            "hold_states": list(HOLD_STATES),
+            "events": EVENT_LABEL,
+            "reasons": REASON_LABEL,
+            "min_coverage_pct": _share_pct(_coverage_value(cfg.get("min_coverage"), DEFAULT_MIN_COVERAGE)),
+            "release_defaults": {
+                "ice": {"up_share_pct": _share_pct(DEFAULT_RELEASE_SHARE), "index_pct": DEFAULT_RELEASE_PCT},
+                "boil": {"down_share_pct": _share_pct(DEFAULT_RELEASE_SHARE), "index_pct": -DEFAULT_RELEASE_PCT},
+            },
+            "can_manual_release": True,
+            "note": "触发后保持，换日不重置；只有反向触发或解除阈值才回正常",
+        },
     }
 
 
@@ -1548,6 +2080,19 @@ def unavailable_payload(message: str = "市场温度数据不可读") -> dict:
         "scan": {"interval_seconds": scan_interval_seconds(), "daily_interval_seconds": scan_interval_seconds(),
                  "realtime_interval_seconds": realtime_interval_seconds(), "enabled": scan_enabled(),
                  "tdx_root": resolve_tdx_root()},
+        "state_machine": {
+            "style": "latching",
+            "hold_states": list(HOLD_STATES),
+            "events": EVENT_LABEL,
+            "reasons": REASON_LABEL,
+            "min_coverage_pct": _share_pct(DEFAULT_MIN_COVERAGE),
+            "release_defaults": {
+                "ice": {"up_share_pct": _share_pct(DEFAULT_RELEASE_SHARE), "index_pct": DEFAULT_RELEASE_PCT},
+                "boil": {"down_share_pct": _share_pct(DEFAULT_RELEASE_SHARE), "index_pct": -DEFAULT_RELEASE_PCT},
+            },
+            "can_manual_release": False,
+            "note": "触发后保持，换日不重置；只有反向触发或解除阈值才回正常",
+        },
     }
 
 
@@ -1558,6 +2103,8 @@ def config_payload_for_page(directory: Optional[os.PathLike | str] = None) -> di
     rows = []
     for item in cfg["indices"]:
         defn = DEF_BY_CODE[item["code"]]
+        release = item.get("release") or {}
+        coverage = _coverage_value(item.get("min_coverage"), cfg.get("min_coverage", DEFAULT_MIN_COVERAGE))
         rows.append(
             {
                 "code": item["code"],
@@ -1576,6 +2123,17 @@ def config_payload_for_page(directory: Optional[os.PathLike | str] = None) -> di
                     "index_pct": item["boil"]["index_pct"],
                     "up_count": item["boil"]["up_count"],
                 },
+                "release": {
+                    "ice": {
+                        "up_share_pct": _share_pct((release.get("ice") or {}).get("up_share")),
+                        "index_pct": (release.get("ice") or {}).get("index_pct"),
+                    },
+                    "boil": {
+                        "down_share_pct": _share_pct((release.get("boil") or {}).get("down_share")),
+                        "index_pct": (release.get("boil") or {}).get("index_pct"),
+                    },
+                },
+                "min_coverage_pct": _share_pct(coverage),
                 "defaults": {
                     "ice": {
                         "down_share_pct": _share_pct(defn["ice"]["down_share"]),
@@ -1585,7 +2143,23 @@ def config_payload_for_page(directory: Optional[os.PathLike | str] = None) -> di
                         "up_share_pct": _share_pct(defn["boil"]["up_share"]),
                         "index_pct": defn["boil"]["index_pct"],
                     },
+                    "release": {
+                        "ice": {"up_share_pct": _share_pct(DEFAULT_RELEASE_SHARE), "index_pct": DEFAULT_RELEASE_PCT},
+                        "boil": {"down_share_pct": _share_pct(DEFAULT_RELEASE_SHARE), "index_pct": -DEFAULT_RELEASE_PCT},
+                    },
+                    "min_coverage_pct": _share_pct(DEFAULT_MIN_COVERAGE),
                 },
             }
         )
-    return {"config": cfg, "meta": loaded["meta"], "indices": rows}
+    return {
+        "config": cfg,
+        "meta": loaded["meta"],
+        "indices": rows,
+        "state_machine": {
+            "min_coverage_pct": _share_pct(_coverage_value(cfg.get("min_coverage"), DEFAULT_MIN_COVERAGE)),
+            "release_defaults": {
+                "ice": {"up_share_pct": _share_pct(DEFAULT_RELEASE_SHARE), "index_pct": DEFAULT_RELEASE_PCT},
+                "boil": {"down_share_pct": _share_pct(DEFAULT_RELEASE_SHARE), "index_pct": -DEFAULT_RELEASE_PCT},
+            },
+        },
+    }

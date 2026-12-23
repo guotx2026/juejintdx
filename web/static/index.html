@@ -550,6 +550,17 @@
   .bw-cond-line.hit .txt{color:#ffe1a8}
   .bw-meta{margin-top:8px;padding-top:7px;border-top:1px dashed var(--line-soft);font-size:10.5px;color:var(--dim);display:flex;gap:12px;flex-wrap:wrap}
   .bw-meta .etf b{font-family:var(--mono);color:var(--muted)}
+  .bw-hold-line{margin-top:7px;font-size:11px;color:var(--muted);display:flex;gap:6px;align-items:baseline;line-height:1.5}
+  .bw-hold-line .tag{
+    flex:0 0 auto;font-size:9.5px;padding:1px 5px;border-radius:4px;
+    border:1px solid var(--line-strong);color:var(--dim);letter-spacing:.4px
+  }
+  .bw-hold-line.hit{color:#ffe1a8}
+  .bw-hold-line.hit .tag{color:#ffd76a;border-color:rgba(240,185,11,.45);background:rgba(240,185,11,.1)}
+  .bw-hold-line.warn{color:#ffd76a}
+  .bw-hold-line.warn .tag{color:#ffd76a;border-color:rgba(240,185,11,.4)}
+  .bw-badge.ev-release{color:#8cf5dd;border-color:rgba(45,212,191,.5);background:rgba(45,212,191,.1)}
+  .bw-badge.ev-switch{color:#cbb6ff;border-color:rgba(150,120,255,.55);background:rgba(150,120,255,.12)}
   .bw-form{width:100%;border-collapse:collapse;font-size:11.5px}
   .bw-form th,.bw-form td{padding:7px 8px;border-bottom:1px solid var(--line-soft);text-align:center;white-space:nowrap}
   .bw-form th{font-size:10.5px;color:var(--dim);font-weight:600;line-height:1.4}
@@ -1112,13 +1123,18 @@
                 <th class="colsep">沸点<br>上涨占比 ≥</th>
                 <th>沸点<br>指数涨跌 ≥</th>
                 <th>沸点<br>上涨家数 ≥</th>
+                <th class="colsep">解除冰点<br>上涨占比 ≥</th>
+                <th>解除冰点<br>指数 ≥</th>
+                <th class="colsep">解除沸点<br>下跌占比 ≥</th>
+                <th>解除沸点<br>指数 ≤</th>
+                <th class="colsep">覆盖门槛<br>有报价占比 ≥</th>
                 <th class="colsep">启用</th>
               </tr>
             </thead>
             <tbody id="bwFormBody"></tbody>
           </table>
         </div>
-        <div class="bw-tip" id="bwFormTip">占比单位 %，指数涨跌单位 %（例如 -1.5 表示跌 1.5%）；「家数」留空表示只按占比判断。两个状态都需要「涨跌家数」与「指数涨跌幅」同时满足。</div>
+        <div class="bw-tip" id="bwFormTip">占比单位 %，指数涨跌单位 %（例如 -1.5 表示跌 1.5%）；「家数」留空表示只按占比判断。两个状态都需要「涨跌家数」与「指数涨跌幅」同时满足。解除阈值留空 = 只认反向触发；覆盖门槛用于「数据未就绪」判定，低于它不触发也不解除。</div>
       </div>
 
       <div class="panel">
@@ -1129,7 +1145,7 @@
         <div class="table-scroll">
           <table class="bw-hist">
             <thead>
-              <tr><th>时间</th><th>指数</th><th>变化</th><th>指数涨跌</th><th>上涨 / 平盘 / 下跌</th><th>说明</th></tr>
+              <tr><th>时间</th><th>指数</th><th>事件</th><th>变化</th><th>指数涨跌</th><th>上涨 / 平盘 / 下跌</th><th>说明</th></tr>
             </thead>
             <tbody id="bwHistBody"></tbody>
           </table>
@@ -2429,9 +2445,49 @@ function mockBreadthBody() {
       },
       defaults: {
         ice: { down_share_pct: iceTh.down_share_pct, index_pct: iceTh.index_pct },
-        boil: { up_share_pct: boilTh.up_share_pct, index_pct: boilTh.index_pct }
+        boil: { up_share_pct: boilTh.up_share_pct, index_pct: boilTh.index_pct },
+        release: {
+          ice: { up_share_pct: 60, index_pct: 0 },
+          boil: { down_share_pct: 60, index_pct: -0 }
+        },
+        min_coverage_pct: 80
       },
       conditions: { ice: iceConds, boil: boilConds },
+      ready: members > 0 && pct !== null,
+      coverage: members ? traded / members : null,
+      min_coverage: 0.8,
+      latch_event: "",
+      hold: status === "ice" || status === "boil" ? {
+        state: status, since: today + " 09:35:00", since_date: today,
+        duration_hours: 3.2, cross_days: 1,
+        trigger: {
+          at: today + " 09:35:00", index_pct: pct,
+          up_share: shares ? shares.up : null, down_share: shares ? shares.down : null,
+          traded: traded, members: members, data_date: today
+        },
+        released_at: null
+      } : {},
+      release: {
+        ice: {
+          enabled: true, ok: false, conditions: [],
+          share_pct: 60, index_pct: 0,
+          progress: { label: "上涨占比", actual_pct: shares ? Math.round(shares.up * 1000) / 10 : null, need_pct: 60 }
+        },
+        boil: {
+          enabled: true, ok: false, conditions: [],
+          share_pct: 60, index_pct: -0,
+          progress: { label: "下跌占比", actual_pct: shares ? Math.round(shares.down * 1000) / 10 : null, need_pct: 60 }
+        }
+      },
+      defaults: {
+        ice: { down_share_pct: iceTh.down_share_pct, index_pct: iceTh.index_pct },
+        boil: { up_share_pct: boilTh.up_share_pct, index_pct: boilTh.index_pct },
+        release: {
+          ice: { up_share_pct: 60, index_pct: 0 },
+          boil: { down_share_pct: 60, index_pct: -0 }
+        },
+        min_coverage_pct: 80
+      },
       etfs: block.etfs,
       constituents: { source: block.source, block: block.block, members: members }
     };
@@ -3943,14 +3999,21 @@ function renderPicksPage() {
    两个状态都要「涨跌家数」与「指数涨跌幅」同时满足才触发。
    数据新鲜度一律显式展示，盘后数据不冒充实时。
    ============================================================ */
-const BW_STATUS_TEXT = { ice: "冰点", boil: "沸点", normal: "正常", unknown: "数据缺失", disabled: "未启用" };
+const BW_STATUS_TEXT = { ice: "冰点保持中", boil: "沸点保持中", normal: "未触发", unknown: "数据缺失", disabled: "未启用" };
 const BW_STATUS_GLYPH = { ice: "▼", boil: "▲", normal: "—", unknown: "?", disabled: "·" };
+const BW_EVENT_TEXT = { trigger: "触发", release: "解除", switch: "反向切换" };
+const BW_REASON_TEXT = { condition: "条件满足", reverse: "反向触发", release_threshold: "解除阈值", manual: "手动" };
 const BW_CONSTITUENT_TEXT = { "block_zs.dat": "通达信 block_zs.dat", config: "breadth_constituents.json", realtime: "金字塔实时名单", none: "名单缺失" };
 const BW_REALTIME_TEXT = { fresh: "实时", stale: "实时源过期", invalid: "实时源异常", missing: "未接实时源", disabled: "实时源已关闭" };
 
 function bwFixed(v, digits) {
   const n = num(v);
   return n === null ? "—" : n.toFixed(digits === undefined ? 1 : digits);
+}
+function bwFieldText(v, digits) {
+  const n = num(v);
+  if (n === null) return "";
+  return String(digits === undefined ? n : Number(n.toFixed(digits)));
 }
 function bwPct(v) {
   const n = num(v);
@@ -3973,6 +4036,26 @@ function bwCondThreshold(cond) {
   if (String(cond.key).indexOf("pct") >= 0 || cond.key === "index_pct") return bwPct(threshold);
   return threshold.toFixed(1) + "%";
 }
+function bwNormalizeRelease(raw) {
+  const out = {};
+  ["ice", "boil"].forEach(function (side) {
+    const item = raw && raw[side] && typeof raw[side] === "object" ? raw[side] : {};
+    const progress = item.progress && typeof item.progress === "object" ? item.progress : {};
+    out[side] = {
+      enabled: item.enabled === true,
+      ok: item.ok === true,
+      conditions: Array.isArray(item.conditions) ? item.conditions : [],
+      share_pct: num(item.share_pct),
+      index_pct: num(item.index_pct),
+      progress: {
+        label: progress.label || (side === "ice" ? "上涨占比" : "下跌占比"),
+        actual_pct: num(progress.actual_pct),
+        need_pct: num(progress.need_pct)
+      }
+    };
+  });
+  return out;
+}
 function normalizeBreadth(body) {
   const p = unwrap(body) || {};
   const out = {
@@ -3990,7 +4073,8 @@ function normalizeBreadth(body) {
     config: p.config && typeof p.config === "object" ? p.config : {},
     scan: p.scan && typeof p.scan === "object" ? p.scan : {},
     quote_source: p.quote_source === "realtime" ? "realtime" : "eod",
-    realtime: p.realtime && typeof p.realtime === "object" ? p.realtime : {}
+    realtime: p.realtime && typeof p.realtime === "object" ? p.realtime : {},
+    state_machine: p.state_machine && typeof p.state_machine === "object" ? p.state_machine : {}
   };
   (Array.isArray(p.indices) ? p.indices : []).forEach(function (raw) {
     if (!raw || typeof raw !== "object") return;
@@ -4027,7 +4111,21 @@ function normalizeBreadth(body) {
         ? { ice: Array.isArray(raw.conditions.ice) ? raw.conditions.ice : [], boil: Array.isArray(raw.conditions.boil) ? raw.conditions.boil : [] }
         : { ice: [], boil: [] },
       etfs: Array.isArray(raw.etfs) ? raw.etfs : [],
-      constituents: raw.constituents && typeof raw.constituents === "object" ? raw.constituents : {}
+      constituents: raw.constituents && typeof raw.constituents === "object" ? raw.constituents : {},
+      ready: raw.ready === true,
+      coverage: num(raw.coverage),
+      min_coverage: num(raw.min_coverage),
+      hold: raw.hold && typeof raw.hold === "object" ? {
+        state: raw.hold.state || null,
+        since: raw.hold.since || null,
+        since_date: raw.hold.since_date || null,
+        duration_hours: num(raw.hold.duration_hours),
+        cross_days: intVal(raw.hold.cross_days),
+        trigger: raw.hold.trigger && typeof raw.hold.trigger === "object" ? raw.hold.trigger : {},
+        released_at: raw.hold.released_at || null
+      } : {},
+      latch_event: raw.latch_event || "",
+      release: bwNormalizeRelease(raw.release)
     });
   });
   return out;
@@ -4132,13 +4230,59 @@ function renderBreadthKpis() {
   $("#bwStatBoil").textContent = p ? String(summary.boil || 0) : "—";
   const unknown = (summary.unknown || 0) + (summary.disabled || 0);
   $("#bwStatNormal").textContent = p ? String(summary.normal || 0) + (unknown ? " / " + unknown : "") : "—";
-  $("#bwStatNormalSub").textContent = unknown ? "另 " + unknown + " 个数据缺失或停用" : "未达到双向阈值";
+  $("#bwStatNormalSub").textContent = unknown ? "另 " + unknown + " 个数据缺失或停用" : "触发后保持，需反向信号解除";
   $("#bwStatMembers").textContent = p ? String(summary.members || 0) : "—";
   $("#bwStatMembersSub").textContent = p
     ? "有效 " + (summary.traded || 0) + " 只（已剔除停牌与无前收）"
     : "有效家数 / 总家数";
   $("#bwStatIceSub").textContent = p ? "普跌 + 指数下跌" : "普跌 + 指数下跌";
   $("#bwStatBoilSub").textContent = p ? "普涨 + 指数上涨" : "普涨 + 指数上涨";
+}
+function bwHoldText(row) {
+  if (row.status !== "ice" && row.status !== "boil") return "";
+  const hold = row.hold || {};
+  const parts = [];
+  if (hold.cross_days && hold.cross_days >= 2) parts.push("跨日第 " + hold.cross_days + " 天");
+  if (hold.duration_hours !== null && hold.duration_hours !== undefined) {
+    parts.push("已持续 " + bwFixed(hold.duration_hours, 1) + " 小时");
+  }
+  return parts.length ? " · " + parts.join(" · ") : "";
+}
+function bwReadyLine(row) {
+  if (row.ready === true) return "";
+  if (row.status === "disabled" || row.status === "unknown") return "";
+  const cov = row.coverage === null ? null : row.coverage * 100;
+  const need = row.min_coverage === null ? null : row.min_coverage * 100;
+  let text = "数据未就绪";
+  if (cov !== null && need !== null) {
+    text += "：有报价成分 " + bwFixed(cov, 1) + "% < 门槛 " + bwFixed(need, 0) + "%";
+  }
+  return '<div class="bw-hold-line warn"><span class="tag">未就绪</span>' + esc(text) +
+    "（不触发也不解除，维持上次状态）</div>";
+}
+function bwReleaseLine(row) {
+  if (row.status === "disabled" || row.status === "unknown") return "";
+  if (row.status !== "ice" && row.status !== "boil") {
+    return '<div class="bw-hold-line"><span class="tag">状态</span>未触发（触发后锁存，等反向信号或解除阈值）</div>';
+  }
+  const side = row.status === "ice" ? "ice" : "boil";
+  const rule = (row.release || {})[side] || {};
+  if (!rule.enabled) {
+    return '<div class="bw-hold-line"><span class="tag">解除</span>未设置解除阈值（只认反向触发）</div>';
+  }
+  const progress = rule.progress || {};
+  const parts = [
+    (progress.label || "占比") + " " +
+      (progress.actual_pct === null || progress.actual_pct === undefined ? "—" : bwFixed(progress.actual_pct, 1) + "%") +
+      " / 需 " + (progress.need_pct === null || progress.need_pct === undefined ? "—" : bwFixed(progress.need_pct, 1) + "%")
+  ];
+  (rule.conditions || []).forEach(function (cond) {
+    if (cond.key !== "release_index_pct") return;
+    parts.push("指数 " + (cond.op || ">=") + " " + bwPct(cond.threshold));
+  });
+  if (rule.ok) parts.push("已满足");
+  return '<div class="bw-hold-line' + (rule.ok ? " hit" : "") + '"><span class="tag">解除</span>' +
+    esc(parts.join(" · ")) + "</div>";
 }
 function bwCardHtml(row) {
   const counts = row.counts;
@@ -4193,6 +4337,10 @@ function bwCardHtml(row) {
   const sourceText = BW_CONSTITUENT_TEXT[constituent.source] || "名单缺失";
   const memberText = constituent.members ? "（" + constituent.members + " 只）" : "";
 
+  const releaseBtn = (row.status === "ice" || row.status === "boil") && row.enabled
+    ? '<button class="ghost-btn" data-bw-release="' + esc(row.code) + '" style="margin-top:6px;padding:3px 8px;font-size:10.5px">手动解除</button>'
+    : "";
+
   return '<div class="bw-card ' + esc(row.status) + '">' +
     '<div class="bw-top"><div>' +
     '<div class="bw-name">' + esc(row.name) + '<span class="bw-code">' + esc(row.code) + " · " + esc(row.bar_date || "无数据") + "</span></div>" +
@@ -4200,9 +4348,11 @@ function bwCardHtml(row) {
     "</div>" +
     '<div class="bw-right">' +
     '<div class="bw-pct ' + (row.index_pct === null ? "muted" : row.index_pct > 0 ? "up" : row.index_pct < 0 ? "down" : "muted") + '">' + bwPct(row.index_pct) + "</div>" +
-    '<div class="bw-badge ' + esc(row.status) + '">' + (BW_STATUS_GLYPH[row.status] || "?") + " " + esc(row.status_label) + "</div>" +
+    '<div class="bw-badge ' + esc(row.status) + '">' + (BW_STATUS_GLYPH[row.status] || "?") + " " + esc(row.status_label) + esc(bwHoldText(row)) + "</div>" +
+    releaseBtn +
     "</div></div>" +
     bar + countLine +
+    bwReadyLine(row) + bwReleaseLine(row) +
     '<div class="bw-cond">' +
     condLine("冰点", row.conditions.ice) +
     condLine("沸点", row.conditions.boil) +
@@ -4249,7 +4399,7 @@ function renderBreadthForm() {
   const p = state.breadth;
   const indices = (p && p.indices) || [];
   if (!indices.length) {
-    body.innerHTML = '<tr><td colspan="8" class="dim" style="text-align:center;padding:18px">' +
+    body.innerHTML = '<tr><td colspan="13" class="dim" style="text-align:center;padding:18px">' +
       (state.breadthError ? "接口不可用，暂时无法编辑阈值" : "正在读取阈值…") + "</td></tr>";
     $("#bwFormTip").textContent = "阈值只写入 config/breadth.json，不写 trader_state.db。";
     return;
@@ -4257,6 +4407,9 @@ function renderBreadthForm() {
   body.innerHTML = indices.map(function (row) {
     const ice = (row.thresholds && row.thresholds.ice) || {};
     const boil = (row.thresholds && row.thresholds.boil) || {};
+    const relIce = (row.release && row.release.ice) || {};
+    const relBoil = (row.release && row.release.boil) || {};
+    const coverage = bwFieldText(row.min_coverage === null || row.min_coverage === undefined ? null : row.min_coverage * 100, 0);
     return '<tr data-code="' + esc(row.code) + '">' +
       '<td class="l">' + esc(row.name) + '<span class="bw-code">' + esc(row.code) + "</span></td>" +
       bwInput("ice-share", bwFixed(ice.down_share_pct, 1), "1", "5", "100") +
@@ -4265,6 +4418,11 @@ function renderBreadthForm() {
       bwInput("boil-share", bwFixed(boil.up_share_pct, 1), "1", "5", "100").replace("<td>", '<td class="colsep">') +
       bwInput("boil-pct", boil.index_pct === null || boil.index_pct === undefined ? "" : boil.index_pct, "0.1", "0", "30") +
       bwInput("boil-count", boil.up_count === null || boil.up_count === undefined ? "" : boil.up_count, "1", "1", "10000", "不启用") +
+      bwInput("ice-release-share", bwFieldText(relIce.share_pct, 1), "1", "0", "100", "留空=不解除").replace("<td>", '<td class="colsep">') +
+      bwInput("ice-release-pct", bwFieldText(relIce.index_pct, 2), "0.1", "0", "30", "留空") +
+      bwInput("boil-release-share", bwFieldText(relBoil.share_pct, 1), "1", "0", "100", "留空=不解除").replace("<td>", '<td class="colsep">') +
+      bwInput("boil-release-pct", bwFieldText(relBoil.index_pct, 2), "0.1", "-30", "0", "留空") +
+      bwInput("min-coverage", coverage, "1", "30", "100", "80").replace("<td>", '<td class="colsep">') +
       '<td class="colsep"><label class="switch"><input type="checkbox" data-bw="enabled"' + (row.enabled ? " checked" : "") +
       '><span class="track"></span></label></td>' +
       "</tr>";
@@ -4274,10 +4432,10 @@ function renderBreadthForm() {
   $("#bwFormTip").textContent =
     "配置文件：" + textOr(config.path, "config/breadth.json") + "（" + source +
     (config.updated_at ? " · 最后保存 " + config.updated_at : "") +
-    "）；占比单位 %，指数涨跌单位 %（-1.5 表示跌 1.5%）；「家数」留空表示只按占比判断。";
+    "）；占比单位 %，指数涨跌单位 %（-1.5 表示跌 1.5%）；「家数」留空表示只按占比判断；" +
+    "解除阈值留空 = 只认反向触发；覆盖门槛指有报价成分占有效成员的比例，低于它判「数据未就绪」，不触发也不解除。";
 }
-function renderBreadthHistory() {
-  const p = state.breadth;
+function renderBreadthHistory() {  const p = state.breadth;
   const rows = (p && p.history) || [];
   const body = $("#bwHistBody");
   const empty = $("#bwHistEmpty");
@@ -4292,9 +4450,14 @@ function renderBreadthHistory() {
       const toLabel = item.to_label || BW_STATUS_TEXT[item.to] || item.to || "—";
       const fromClass = item.from ? item.from : "normal";
       const toClass = item.to || "normal";
+      const event = item.event || "trigger";
+      const eventLabel = item.event_label || BW_EVENT_TEXT[event] || event;
+      const reasonLabel = item.reason_label || BW_REASON_TEXT[item.reason] || "";
       return "<tr>" +
         '<td class="num">' + esc(String(item.ts || "").slice(5)) + "</td>" +
         "<td>" + esc(item.name || item.code || "—") + "</td>" +
+        '<td><span class="bw-badge ev-' + esc(event) + '" style="margin:0;font-size:10.5px">' + esc(eventLabel) + "</span>" +
+        (reasonLabel ? ' <span class="dim" style="font-size:10.5px">' + esc(reasonLabel) + "</span>" : "") + "</td>" +
         '<td><span class="bw-badge ' + esc(fromClass) + '" style="margin:0 4px 0 0;font-size:10.5px">' +
         esc(fromLabel) + '</span>→ <span class="bw-badge ' + esc(toClass) + '" style="margin:0;font-size:10.5px">' +
         esc(toLabel) + "</span></td>" +
@@ -4342,22 +4505,46 @@ async function saveBreadthConfig() {
       if (bad) invalid = true;
       return n;
     }
+    function optional(kind, low, high) {
+      const el = field(kind);
+      if (!el) return null;
+      const raw = String(el.value === undefined || el.value === null ? "" : el.value).trim();
+      if (!raw) {
+        el.classList.remove("invalid");
+        return null;
+      }
+      const n = num(raw);
+      const bad = n === null || isNaN(n) || n < low || n > high;
+      el.classList.toggle("invalid", bad);
+      if (bad) invalid = true;
+      return bad ? null : n;
+    }
     const iceShare = check("ice-share", 5, 100);
     const icePct = check("ice-pct", -30, 0);
     const iceCount = value("ice-count");
     const boilShare = check("boil-share", 5, 100);
     const boilPct = check("boil-pct", 0, 30);
     const boilCount = value("boil-count");
+    const iceRelShare = optional("ice-release-share", 0, 100);
+    const iceRelPct = optional("ice-release-pct", 0, 30);
+    const boilRelShare = optional("boil-release-share", 0, 100);
+    const boilRelPct = optional("boil-release-pct", -30, 0);
+    const coverage = optional("min-coverage", 30, 100);
     const enabledEl = field("enabled");
     return {
       code: tr.dataset.code,
       enabled: enabledEl ? enabledEl.checked : true,
       ice: { down_share: iceShare, index_pct: icePct, down_count: iceCount },
-      boil: { up_share: boilShare, index_pct: boilPct, up_count: boilCount }
+      boil: { up_share: boilShare, index_pct: boilPct, up_count: boilCount },
+      release: {
+        ice: { up_share: iceRelShare, index_pct: iceRelPct },
+        boil: { down_share: boilRelShare, index_pct: boilRelPct }
+      },
+      min_coverage: coverage
     };
   });
   if (invalid) {
-    setBreadthSync("bad", "数值超出范围", "占比 5~100%，冰点指数涨跌 -30~0%，沸点 0~30%");
+    setBreadthSync("bad", "数值超出范围", "占比 5~100%，冰点指数涨跌 -30~0%，沸点 0~30%，解除阈值留空表示只认反向触发，覆盖门槛 30~100%");
     return;
   }
   state.breadthSaving = true;
@@ -4384,13 +4571,19 @@ function fillBreadthDefaults() {
     if (!row || !row.defaults) return;
     const ice = row.defaults.ice || {};
     const boil = row.defaults.boil || {};
+    const rel = row.defaults.release || {};
     const map = {
       "ice-share": ice.down_share_pct,
       "ice-pct": ice.index_pct,
       "ice-count": "",
       "boil-share": boil.up_share_pct,
       "boil-pct": boil.index_pct,
-      "boil-count": ""
+      "boil-count": "",
+      "ice-release-share": (rel.ice || {}).up_share_pct,
+      "ice-release-pct": (rel.ice || {}).index_pct,
+      "boil-release-share": (rel.boil || {}).down_share_pct,
+      "boil-release-pct": (rel.boil || {}).index_pct,
+      "min-coverage": row.defaults.min_coverage_pct
     };
     Object.keys(map).forEach(function (kind) {
       const el = tr.querySelector('[data-bw="' + kind + '"]');
@@ -4400,6 +4593,18 @@ function fillBreadthDefaults() {
     });
   });
   setBreadthSync("", "已填默认值（未保存）", "点「保存阈值」才会写入文件");
+}
+async function manualReleaseLatch(code) {
+  setBreadthSync("busy", "解除中…", "正在写 config/breadth_state.json");
+  try {
+    const result = await apiPost("/api/breadth/latch", code ? { code: code } : {});
+    if (result && result.data) applyBreadth(result.data);
+    else await loadBreadth();
+    renderBreadthPage();
+    setBreadthSync("ok", "已解除 " + fmtClock(new Date()), (result && result.message) || "已手动解除");
+  } catch (err) {
+    setBreadthSync("bad", "解除失败", err.message || "无法写入状态文件");
+  }
 }
 async function refreshBreadth() {
   setBreadthSync("busy", "采集中…", "正在调用 /api/breadth/refresh");
@@ -4578,6 +4783,11 @@ function bindEvents() {
   $("#bwRefresh").addEventListener("click", refreshBreadth);
   $("#bwSave").addEventListener("click", saveBreadthConfig);
   $("#bwReset").addEventListener("click", fillBreadthDefaults);
+  $("#bwList").addEventListener("click", function (ev) {
+    const btn = ev.target && ev.target.closest ? ev.target.closest("[data-bw-release]") : null;
+    if (!btn) return;
+    manualReleaseLatch(btn.getAttribute("data-bw-release"));
+  });
 
   let resizeTimer = null;
   window.addEventListener("resize", function () {

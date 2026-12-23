@@ -457,6 +457,34 @@ def create_app(db_path=None, start_broadcaster: bool = True, breadth_dir=None) -
             "data": payload,
         }
 
+    @app.post("/api/breadth/latch")
+    def api_breadth_latch_release(body: dict, request: Request):
+        """手动解除锁存（本机）：只改 config/ 下的状态文件与留痕。"""
+        host = request.client.host if request.client else ""
+        if not _is_loopback(host):
+            return JSONResponse(
+                status_code=403,
+                content={"status": "error", "message": "仅允许本机调用该接口"},
+            )
+        code = body.get("code") if isinstance(body, dict) else None
+        if code is not None:
+            code = str(code).strip() or None
+            if code and code not in breadth.DEF_BY_CODE:
+                return JSONResponse(
+                    status_code=400,
+                    content={"status": "error", "message": "不支持的指数代码：%s" % code},
+                )
+        try:
+            result = breadth.manual_release(code=code, directory=breadth_dir)
+        except Exception:  # pragma: no cover - 兜底
+            LOGGER.exception("市场温度手动解除失败")
+            return JSONResponse(
+                status_code=500,
+                content={"status": "error", "message": "手动解除失败"},
+            )
+        result["data"] = breadth.build_payload(directory=breadth_dir)
+        return result
+
     @app.post("/api/breadth/refresh")
     def api_breadth_refresh(request: Request):
         """立即采集一次（本机；10 秒节流 + 跨进程单飞）。"""

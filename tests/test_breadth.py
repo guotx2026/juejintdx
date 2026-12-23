@@ -255,6 +255,8 @@ class HistoryTest(BreadthCase):
         self.assertEqual(len(history), 2)
         self.assertEqual(history[0]["from"], breadth.STATUS_ICE)
         self.assertEqual(history[0]["to"], breadth.STATUS_BOIL)
+        self.assertEqual(history[0]["event"], breadth.EVENT_SWITCH)
+        self.assertEqual(history[0]["reason"], breadth.REASON_REVERSE)
 
     def test_threshold_change_reevaluates_without_rescan(self):
         codes = self.hs300(up=1, flat=0, down=4)
@@ -268,9 +270,147 @@ class HistoryTest(BreadthCase):
             override=self.cfg,
         )
         changes = breadth.reevaluate_and_store(directory=self.cfg)
-        self.assertEqual(len(changes), 1)
+        # 事件式锁存：阈值收紧不会把已触发的冰点改回正常
+        self.assertEqual(changes, [])
         payload = breadth.build_payload(directory=self.cfg, config_payload=saved)
+        row = self.row(payload, "000300")
+        self.assertEqual(row["status"], breadth.STATUS_ICE)
+        self.assertIn("保持中", row["status_note"])
+
+        # 手动解除后才回正常，并留一条 reason=manual 的解除记录
+        result = breadth.manual_release(directory=self.cfg)
+        self.assertEqual(result["changes"], 1)
+        payload = breadth.build_payload(directory=self.cfg)
         self.assertEqual(self.row(payload, "000300")["status"], breadth.STATUS_NORMAL)
+        history = breadth.read_history(self.cfg)
+        self.assertEqual(history[0]["event"], breadth.EVENT_RELEASE)
+        self.assertEqual(history[0]["reason"], breadth.REASON_MANUAL)
+
+
+class LatchTest(BreadthCase):
+    """事件式锁存：触发后保持、跨日不重置、反向解除、覆盖门槛、持久化。"""
+
+    def ice_setup(self, down: int = 4, up: int = 1):
+        codes = self.hs300(up=up, flat=0, down=down)
+        self.index_file("000300", "sh", 4000.0, 3920.0)
+        self.blocks({"沪深300": codes})
+        return codes
+
+    def test_hold_survives_next_day_without_retrigger(self):
+        codes = self.ice_setup()
+        self.scan()
+        row = self.row(self.payload(), "000300")
+        self.assertEqual(row["status"], breadth.STATUS_ICE)
+        self.assertEqual(row["hold"]["since_date"], "2026-12-22")
+
+        # 换日：全线平盘，涨跌条件都不满足，冰点仍要保持
+        for code7 in codes:
+            self.stock(code7, 10.0, 10.0, days=(20261222, 20261223))
+        self.index_file("000300", "sh", 3920.0, 3920.0, days=(20261222, 20261223))
+        self.scan(now=datetime(2026, 12, 23, 9, 35, tzinfo=TZ))
+
+        row = self.row(self.payload(now=datetime(2026, 12, 23, 11, 35, tzinfo=TZ)), "000300")
+        self.assertEqual(row["status"], breadth.STATUS_ICE)
+        self.assertEqual(row["hold"]["since_date"], "2026-12-22")
+        self.assertEqual(row["hold"]["cross_days"], 2)
+        self.assertGreaterEqual(row["hold"]["duration_hours"], 18)
+        self.assertIn("保持中", row["status_note"])
+        # 同状态重复采集不写历史
+        history = breadth.read_history(self.cfg)
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["event"], breadth.EVENT_TRIGGER)
+        self.assertEqual(history[0]["reason"], breadth.REASON_CONDITION)
+
+    def test_latch_persisted_in_state_file(self):
+        self.ice_setup()
+        self.scan()
+        state = breadth.read_snapshot(self.cfg)
+        entry = state["latch"]["000300"]
+        self.assertEqual(entry["state"], breadth.STATUS_ICE)
+        self.assertEqual(entry["trigger"]["down_share"], 0.8)
+        self.assertAlmostEqual(entry["trigger"]["index_pct"], -2.0, places=2)
+        self.assertIsNone(entry["released_at"])
+        # 「重启」= 重新读盘组装页面，锁存不丢
+        row = self.row(breadth.build_payload(directory=self.cfg), "000300")
+        self.assertEqual(row["status"], breadth.STATUS_ICE)
+
+    def test_get_does_not_transition(self):
+        codes = self.ice_setup()
+        self.scan()
+        # 行情反转，但 GET 只展示已落盘状态，不迁移、不留痕
+        for code7 in codes:
+            self.stock(code7, 10.0, 10.6)
+        self.index_file("000300", "sh", 4000.0, 4080.0)
+        row = self.row(self.payload(), "000300")
+        self.assertEqual(row["status"], breadth.STATUS_ICE)
+        self.assertEqual(len(breadth.read_history(self.cfg)), 1)
+        # 采集一轮才切换
+        self.scan()
+        row = self.row(self.payload(), "000300")
+        self.assertEqual(row["status"], breadth.STATUS_BOIL)
+        history = breadth.read_history(self.cfg)
+        self.assertEqual(len(history), 2)
+        self.assertEqual(history[0]["event"], breadth.EVENT_SWITCH)
+
+    def test_release_threshold_returns_normal(self):
+        self.ice_setup(down=4, up=1)
+        self.scan()
+        self.assertEqual(self.row(self.payload(), "000300")["status"], breadth.STATUS_ICE)
+        # 解除阈值：上涨占比 ≥ 15%（当前 20%），指数方向不设限
+        breadth.save_config(
+            {"indices": [{"code": "000300", "ice": {"down_share": 90},
+                          "release": {"ice": {"up_share": 15, "index_pct": None}}}]},
+            override=self.cfg,
+        )
+        changes = breadth.reevaluate_and_store(directory=self.cfg)
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0]["event"], breadth.EVENT_RELEASE)
+        self.assertEqual(changes[0]["reason"], breadth.REASON_RELEASE)
+        row = self.row(self.payload(), "000300")
+        self.assertEqual(row["status"], breadth.STATUS_NORMAL)
+
+    def test_low_coverage_blocks_trigger_and_release(self):
+        codes = self.hs300(up=1, flat=0, down=4)
+        self.index_file("000300", "sh", 4000.0, 3920.0)
+        self.blocks({"沪深300": codes})
+        for code7 in codes[1:]:  # 只留 1 只有日线 → 覆盖 20%
+            market = "sh" if code7[0] == "1" else "sz"
+            (self.tdx / "vipdoc" / market / "lday" / ("%s%s.day" % (market, code7[1:]))).unlink()
+        self.scan()
+        row = self.row(self.payload(), "000300")
+        self.assertEqual(row["status"], breadth.STATUS_NORMAL)
+        self.assertFalse(row["ready"])
+        self.assertIn("数据未就绪", row["status_note"])
+        self.assertEqual(breadth.read_history(self.cfg), [])
+
+        # 补齐行情触发冰点后再断供：不解除、不留痕，状态维持
+        for code7 in codes[1:]:
+            self.stock(code7, 10.0, 9.5)
+        self.scan()
+        self.assertEqual(self.row(self.payload(), "000300")["status"], breadth.STATUS_ICE)
+        for code7 in codes[1:]:
+            market = "sh" if code7[0] == "1" else "sz"
+            (self.tdx / "vipdoc" / market / "lday" / ("%s%s.day" % (market, code7[1:]))).unlink()
+        self.scan()
+        row = self.row(self.payload(), "000300")
+        self.assertEqual(row["status"], breadth.STATUS_ICE)
+        self.assertFalse(row["ready"])
+        self.assertEqual(len(breadth.read_history(self.cfg)), 1)
+
+    def test_manual_release_all(self):
+        codes = self.ice_setup()
+        self.index_file("000016", "sh", 3000.0, 2940.0)
+        self.blocks({"沪深300": codes, "上证50": codes})
+        self.scan()
+        self.assertEqual(breadth.read_snapshot(self.cfg)["latch"]["000300"]["state"], breadth.STATUS_ICE)
+        result = breadth.manual_release(directory=self.cfg)
+        self.assertEqual(result["changes"], 2)
+        payload = breadth.build_payload(directory=self.cfg)
+        self.assertEqual(self.row(payload, "000300")["status"], breadth.STATUS_NORMAL)
+        self.assertEqual(self.row(payload, "000016")["status"], breadth.STATUS_NORMAL)
+        releases = [item for item in breadth.read_history(self.cfg) if item["event"] == breadth.EVENT_RELEASE]
+        self.assertEqual(len(releases), 2)
+        self.assertEqual({item["reason"] for item in releases}, {breadth.REASON_MANUAL})
 
 
 class DegradeTest(BreadthCase):
@@ -303,7 +443,7 @@ class DegradeTest(BreadthCase):
         payload = self.payload()
         row = self.row(payload, "000300")
         self.assertEqual(row["status"], breadth.STATUS_UNKNOWN)
-        self.assertIn("成分股涨跌家数缺失", row["status_note"])
+        self.assertIn("指数涨跌幅或成分股家数缺失", row["status_note"])
         self.assertTrue(any("成分股名单" in item for item in payload["warnings"]))
         self.assertIsNotNone(row["index_pct"])
 
