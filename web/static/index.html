@@ -357,6 +357,30 @@
   .event-where{font-family:var(--mono);font-size:10.5px;color:var(--muted)}
   .event-msg{color:#b9c8dc;line-height:1.55;word-break:break-word}
   .event-msg .recovered{color:var(--dim)}
+  .event-stack{display:flex;flex-direction:column;gap:14px}
+  .event-list.compact{max-height:240px}
+  .event-empty{padding:34px 16px;text-align:center;color:var(--dim);font-size:12px}
+  .trade-detail{border-top:1px solid var(--line)}
+  .trade-detail-head{
+    display:flex;align-items:center;justify-content:space-between;gap:12px;
+    padding:9px 16px;font-size:11px;color:var(--muted);background:rgba(255,255,255,.012)
+  }
+  .trade-detail-head small{color:var(--dim);font-size:10.5px;margin-left:6px}
+  .trade-detail-body{max-height:184px;overflow:auto}
+  .trade-table{width:100%;border-collapse:collapse;font-size:11px}
+  .trade-table th{text-align:right;font-size:10px;color:var(--dim);font-weight:600;padding:6px 10px;border-bottom:1px solid var(--line-soft);white-space:nowrap;position:sticky;top:0;background:#151e2b}
+  .trade-table th:first-child,.trade-table td:first-child{text-align:left}
+  .trade-table th:nth-child(2),.trade-table td:nth-child(2),
+  .trade-table th:nth-child(3),.trade-table td:nth-child(3){text-align:left}
+  .trade-table td{text-align:right;padding:6px 10px;border-bottom:1px solid var(--line-soft);white-space:nowrap}
+  .trade-table tr:last-child td{border-bottom:0}
+  .trade-table tbody tr:hover{background:rgba(59,158,255,.05)}
+  .trade-table .trade-time,.trade-table .num{font-family:var(--mono);color:#cfe4ff}
+  .trade-table .trade-time{color:var(--dim);font-size:10.5px}
+  .trade-table .trade-reason{text-align:left;color:var(--muted);font-size:10.5px;white-space:normal;word-break:break-word}
+  .side-tag{font-size:10px;font-weight:700;padding:1px 6px;border-radius:4px;border:1px solid var(--line-strong);color:var(--muted)}
+  .side-tag.buy{color:#ff9aa8;border-color:rgba(246,70,93,.32);background:rgba(246,70,93,.07)}
+  .side-tag.sell{color:#8cf5dd;border-color:rgba(45,212,191,.32);background:rgba(45,212,191,.07)}
 
   /* ---------- 自动选股 ---------- */
   .pick-sync{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
@@ -891,20 +915,46 @@
         </div>
       </div>
 
-      <div class="panel">
-        <div class="panel-head">
-          <div class="panel-title">事件日志 <small>策略写入 events · 5 秒刷新</small></div>
-          <div class="event-toolbar" id="eventChips">
-            <button class="chip active" data-level="ALL">全部 <span class="count" data-ecount="ALL">0</span></button>
-            <button class="chip" data-level="INFO">INFO <span class="count" data-ecount="INFO">0</span></button>
-            <button class="chip" data-level="WARN">WARN <span class="count" data-ecount="WARN">0</span></button>
-            <button class="chip" data-level="ERROR">ERROR <span class="count" data-ecount="ERROR">0</span></button>
+      <div class="event-stack">
+        <div class="panel">
+          <div class="panel-head">
+            <div class="panel-title">交易事件 <small>下单 / 委托 / 成交 / 撤单 / 拒单 · 5 秒刷新</small></div>
+            <div class="event-toolbar" id="tradeEventChips">
+              <button class="chip active" data-level="ALL">全部 <span class="count" data-count="ALL">0</span></button>
+              <button class="chip" data-level="INFO">INFO <span class="count" data-count="INFO">0</span></button>
+              <button class="chip" data-level="WARN">WARN <span class="count" data-count="WARN">0</span></button>
+              <button class="chip" data-level="ERROR">ERROR <span class="count" data-count="ERROR">0</span></button>
+            </div>
+          </div>
+          <div class="event-list compact" id="tradeEventList"></div>
+          <div class="trade-detail">
+            <div class="trade-detail-head">
+              <span>成交明细 <small>trades 表 · 单独展示，不计入事件计数</small></span>
+              <span class="num" id="tradeDetailCount">—</span>
+            </div>
+            <div class="trade-detail-body" id="tradeDetail"></div>
+          </div>
+          <div class="panel-foot">
+            <span id="tradeEventFootLeft">—</span>
+            <span id="tradeRuleHint">归类规则 —</span>
           </div>
         </div>
-        <div class="event-list" id="eventList"></div>
-        <div class="panel-foot">
-          <span id="eventFootLeft">—</span>
-          <span>时间倒序 · 消息可换行 · 来自 events 表</span>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div class="panel-title">系统事件 <small>参数 / 心跳 / 订阅 / 行情等非交易记录 · 5 秒刷新</small></div>
+            <div class="event-toolbar" id="systemEventChips">
+              <button class="chip active" data-level="ALL">全部 <span class="count" data-count="ALL">0</span></button>
+              <button class="chip" data-level="INFO">INFO <span class="count" data-count="INFO">0</span></button>
+              <button class="chip" data-level="WARN">WARN <span class="count" data-count="WARN">0</span></button>
+              <button class="chip" data-level="ERROR">ERROR <span class="count" data-count="ERROR">0</span></button>
+            </div>
+          </div>
+          <div class="event-list compact" id="systemEventList"></div>
+          <div class="panel-foot">
+            <span id="systemEventFootLeft">—</span>
+            <span id="systemRuleHint">未命中交易关键词的归这里 · 时间倒序 · 来自 events 表</span>
+          </div>
         </div>
       </div>
     </section>
@@ -1216,7 +1266,10 @@
    GET /api/status            heartbeat_at / heartbeat_age_seconds /
                               strategy_id / mode / account_masked / started_at /
                               last_bar_at / snapshot_ok / db_ok / pools[]
-   GET /api/events?since_id=  rows[]（id / ts / level / pool / symbol / message）
+   GET /api/events?since_id=  rows[]（id / ts / level / pool / symbol / message /
+                              category: trade|system / rule: 归类依据）+
+                              rules（版本与关键词，读侧 event_rules 统一维护）+
+                              trades[]（trades 表成交明细，单独展示、不并入事件）
    GET /api/stream            SSE: overview / positions / heartbeat
    POST /api/picks/refresh    打开选股页时触发一次导入（本机；60 秒节流 / 单飞）
                               → status: ok | cached | busy | skipped | error
@@ -1265,6 +1318,9 @@ const state = {
   events: [],
   eventMaxId: 0,
   eventsAt: 0,
+  eventRules: null,
+  trades: [],
+  tradesStatus: null,
   dataReceivedAt: 0,
   lastHeartbeatAt: 0,
   lastHeartbeatText: null,
@@ -1289,7 +1345,8 @@ const state = {
   sortKey: "fpnl",
   sortDir: "desc",
   selectedSymbol: null,
-  eventLevel: "ALL",
+  tradeLevel: "ALL",
+  systemLevel: "ALL",
   prevPrices: {},
   picks: null,
   picksAt: 0,
@@ -1767,6 +1824,9 @@ function normalizeStatus(body) {
 
 function normalizeEvents(body) {
   let p = unwrap(body);
+  const rules = (p.rules && typeof p.rules === "object") ? p.rules : null;
+  const trades = Array.isArray(p.trades) ? p.trades : [];
+  const tradesStatus = p.trades_status || null;
   if (p.events && !Array.isArray(p.events) && typeof p.events === "object") p = p.events;
   let rows = p.rows || p.events || [];
   if (!Array.isArray(rows)) rows = [];
@@ -1777,12 +1837,22 @@ function normalizeEvents(body) {
       level: (firstText([r.level]) || "INFO").toUpperCase(),
       pool: firstText([r.pool], ""),
       symbol: firstText([r.symbol], ""),
-      message: firstText([r.message, r.msg], "")
+      message: firstText([r.message, r.msg], ""),
+      /* 归类在读侧完成；接口没给 category 时一律按系统事件展示，不猜成交易。 */
+      category: r.category === "trade" ? "trade" : "system",
+      rule: firstText([r.rule], "")
     };
   });
   const next = intVal(p.next_since_id !== undefined ? p.next_since_id : p.latest_id);
   const maxId = list.reduce(function (m, r) { return r.id !== null && r.id > m ? r.id : m; }, 0);
-  return { rows: list, nextSinceId: next !== null ? next : maxId, degraded: p.degraded || "" };
+  return {
+    rows: list,
+    trades: trades,
+    tradesStatus: tradesStatus,
+    rules: rules,
+    nextSinceId: next !== null ? next : maxId,
+    degraded: p.degraded || ""
+  };
 }
 
 /* ============================================================
@@ -1875,6 +1945,9 @@ function applyEvents(body) {
   state.events = list.slice(0, 200);
   state.eventMaxId = Math.max(state.eventMaxId, next.nextSinceId || 0);
   state.eventsAt = Date.now();
+  if (next.rules) state.eventRules = next.rules;
+  state.trades = next.trades;
+  state.tradesStatus = next.tradesStatus;
   renderEvents();
 }
 
@@ -2273,27 +2346,39 @@ function mockStatusBody() {
 }
 function mockEventsBody(sinceId) {
   const now = new Date();
+  /* 第 6 项是归类结果：读侧按 message 关键词给出，演示模式直接写死，便于验收两块布局。 */
   const items = [
-    ["INFO", "池A", "600519", "买入 100 股 @1712.50，止盈 1814.40 / 止损 1612.80", 2],
-    ["WARN", "池B", "300750", "现价 176.40 接近止损 173.28（距 1.80%），请关注", 8],
-    ["INFO", "池C", "", "参数已加载：止盈 8.00% / 止损 4.00%，30 秒内生效", 26],
-    ["WARN", "订阅", "", "行情订阅 48 / 50，剩余 2 个名额；新增标的可能订阅失败", 44],
-    ["INFO", "池B", "300750", "死叉出现，但浮盈 -3.18% 已越过 -3% 门槛，执行卖出判定", 61],
-    ["INFO", "账户", "", "盘中权益快照 1,198,420.00，午间休市暂停刷新", 204],
-    ["ERROR", "池C", "600036", "卖出委托失败（MA5死叉MA20）：柜台返回超时，已重试成功", 293],
-    ["INFO", "账户", "", "盘前权益定格 1,193,420.00，等待开盘", 340],
-    ["INFO", "策略", "", "策略启动，加载 3 个标的池，恢复 5 只持仓", 344]
+    ["INFO", "池A", "600519", "买入 100 股 @1712.50，止盈 1814.40 / 止损 1612.80", 2, "trade"],
+    ["WARN", "池B", "300750", "现价 176.40 接近止损 173.28（距 1.80%），请关注", 8, "system"],
+    ["INFO", "池C", "", "参数已加载：止盈 8.00% / 止损 4.00%，30 秒内生效", 26, "system"],
+    ["WARN", "订阅", "", "行情订阅 48 / 50，剩余 2 个名额；新增标的可能订阅失败", 44, "system"],
+    ["INFO", "池B", "300750", "死叉出现，但浮盈 -3.18% 已越过 -3% 门槛，执行卖出判定", 61, "trade"],
+    ["INFO", "账户", "", "盘中权益快照 1,198,420.00，午间休市暂停刷新", 204, "system"],
+    ["ERROR", "池C", "600036", "卖出委托失败（MA5死叉MA20）：柜台返回超时，已重试成功", 293, "trade"],
+    ["INFO", "账户", "", "盘前权益定格 1,193,420.00，等待开盘", 340, "system"],
+    ["INFO", "策略", "", "策略启动，加载 3 个标的池，恢复 5 只持仓", 344, "system"]
   ];
   const rows = items.map(function (it, i) {
     const d = new Date(now.getTime() - it[4] * 60 * 1000);
     return {
       id: 100 + (items.length - i),
       ts: fmtDateTime(d),
-      level: it[0], pool: it[1], symbol: it[2], message: it[3]
+      level: it[0], pool: it[1], symbol: it[2], message: it[3], category: it[5]
     };
   });
+  const trades = [
+    { id: 12, ts: fmtDateTime(new Date(now.getTime() - 2 * 60 * 1000)), pool: "池A", symbol: "600519", side: "BUY", volume: 100, price: 1712.5, amount: 171250, reason: "金叉买入" },
+    { id: 11, ts: fmtDateTime(new Date(now.getTime() - 293 * 60 * 1000)), pool: "池C", symbol: "600036", side: "SELL", volume: 200, price: 38.42, amount: 7684, reason: "固定止损" }
+  ];
   const filtered = rows.filter(function (r) { return r.id > (sinceId || 0); });
-  return { status: "ok", rows: filtered, next_since_id: rows.reduce(function (m, r) { return Math.max(m, r.id); }, 0) };
+  return {
+    status: "ok",
+    rows: filtered,
+    next_since_id: rows.reduce(function (m, r) { return Math.max(m, r.id); }, 0),
+    rules: { version: "event-rules/v1（演示）", summary: "交易事件按 message 关键词匹配，其余归系统事件；成交明细来自 trades 表，单独展示、不计入事件计数" },
+    trades: trades,
+    trades_status: "ok"
+  };
 }
 function mockPicksBody(batch, level) {
   const today = fmtDateOnly(new Date());
@@ -3667,19 +3752,31 @@ function renderPools() {
   }
 }
 
-function renderEvents() {
-  const counts = { ALL: state.events.length, INFO: 0, WARN: 0, ERROR: 0 };
-  state.events.forEach(function (e) { counts[e.level] = (counts[e.level] || 0) + 1; });
-  $$("#eventChips [data-ecount]").forEach(function (el) { el.textContent = counts[el.dataset.ecount] || 0; });
-  const list = state.events.filter(function (e) { return state.eventLevel === "ALL" || e.level === state.eventLevel; });
+/* 事件按读侧给出的 category 分成交易 / 系统两块，各自独立筛选与计数。 */
+function eventRowsByCategory(category) {
+  return state.events.filter(function (e) {
+    return (e.category === "trade" ? "trade" : "system") === category;
+  });
+}
+
+function renderEventBlock(options) {
+  const counts = { ALL: options.rows.length, INFO: 0, WARN: 0, ERROR: 0 };
+  options.rows.forEach(function (e) { counts[e.level] = (counts[e.level] || 0) + 1; });
+  $$(options.chipScope + " [data-count]").forEach(function (el) {
+    el.textContent = counts[el.dataset.count] || 0;
+  });
+  const list = options.rows.filter(function (e) { return options.level === "ALL" || e.level === options.level; });
+  const empty = (!options.rows.length || !state.eventsAt)
+    ? "暂无" + options.emptyLabel + " · 等待只读服务返回"
+    : "当前级别没有" + options.emptyLabel;
   if (!list.length) {
-    $("#eventList").innerHTML = '<div style="padding:34px 16px;text-align:center;color:var(--dim);font-size:12px">' +
-      (state.eventsAt ? "当前级别没有事件" : "暂无事件 · 等待只读服务返回") + "</div>";
+    $(options.listSelector).innerHTML = '<div class="event-empty">' + empty + "</div>";
   } else {
-    $("#eventList").innerHTML = list.map(function (e) {
+    $(options.listSelector).innerHTML = list.map(function (e) {
       const lv = ["INFO", "WARN", "ERROR"].indexOf(e.level) >= 0 ? e.level : "INFO";
       const where = [e.pool, e.symbol].filter(Boolean).join(" ") || "—";
-      return '<div class="event-row">' +
+      const ruleTitle = e.rule ? "归类依据：" + e.rule : "";
+      return '<div class="event-row"' + (ruleTitle ? ' title="' + esc(ruleTitle) + '"' : "") + ">" +
         '<div class="event-time" title="' + esc(e.ts || "") + '">' + esc(timeOnly(e.ts)) + "</div>" +
         '<div class="event-level ' + lv + '">' + lv + "</div>" +
         '<div class="event-where">' + esc(where) + "</div>" +
@@ -3687,7 +3784,85 @@ function renderEvents() {
         "</div>";
     }).join("");
   }
-  $("#eventFootLeft").textContent = "显示 " + list.length + " / " + state.events.length + " 条";
+  $(options.footSelector).textContent = "显示 " + list.length + " / " + options.rows.length + " 条";
+}
+
+function renderTradeDetail() {
+  const rows = state.trades || [];
+  $("#tradeDetailCount").textContent = rows.length ? rows.length + " 笔" : (state.tradesStatus === "schema_not_upgraded" ? "表未升级" : "—");
+  if (!rows.length) {
+    $("#tradeDetail").innerHTML = '<div class="event-empty">' +
+      (state.eventsAt ? "暂无成交明细" : "暂无成交明细 · 等待只读服务返回") + "</div>";
+    return;
+  }
+  const body = rows.map(function (t) {
+    const side = String(t.side || "").toUpperCase();
+    const sideText = side === "BUY" ? "买入" : (side === "SELL" ? "卖出" : (side || "—"));
+    const sideClass = side === "BUY" ? "buy" : (side === "SELL" ? "sell" : "");
+    const volume = num(t.volume);
+    const price = num(t.price);
+    const amount = num(t.amount);
+    const amountText = amount !== null ? fmtMoney(amount) : (volume !== null && price !== null ? fmtMoney(volume * price) : "—");
+    return "<tr>" +
+      '<td class="trade-time" title="' + esc(t.ts || "") + '">' + esc(timeOnly(t.ts)) + "</td>" +
+      "<td>" + esc(t.pool || "—") + "</td>" +
+      "<td>" + esc(t.symbol || "—") + "</td>" +
+      '<td><span class="side-tag ' + sideClass + '">' + esc(sideText) + "</span></td>" +
+      '<td class="num">' + (volume === null ? "—" : volume.toLocaleString("zh-CN")) + "</td>" +
+      '<td class="num">' + fmtPrice(price) + "</td>" +
+      '<td class="num">' + amountText + "</td>" +
+      '<td class="trade-reason">' + esc(t.reason || "—") + "</td>" +
+      "</tr>";
+  }).join("");
+  $("#tradeDetail").innerHTML =
+    '<table class="trade-table"><thead><tr><th>时间</th><th>池</th><th>代码</th><th>方向</th>' +
+    "<th>数量</th><th>价格</th><th>金额</th><th>原因</th></tr></thead><tbody>" + body + "</tbody></table>";
+}
+
+function renderEventRuleHint() {
+  const rules = state.eventRules;
+  const tradeHint = $("#tradeRuleHint");
+  const systemHint = $("#systemRuleHint");
+  if (rules && rules.version) {
+    const keywords = [];
+    (rules.trade_groups || []).forEach(function (g) {
+      (g.keywords || []).forEach(function (k) { if (keywords.length < 8 && keywords.indexOf(k) < 0) keywords.push(k); });
+    });
+    const basis = keywords.length
+      ? "命中关键词（" + keywords.join(" / ") + "…）归交易"
+      : (rules.summary || "交易事件按关键词匹配，其余归系统");
+    tradeHint.textContent = "归类规则 " + rules.version + " · " + basis;
+    tradeHint.title = (rules.summary || "") +
+      (rules.exclude_keywords && rules.exclude_keywords.length ? "；排除词：" + rules.exclude_keywords.join(" / ") : "");
+    systemHint.textContent = "归类规则 " + rules.version + " · 未命中交易关键词或命中排除词的归这里";
+    systemHint.title = tradeHint.title;
+  } else {
+    tradeHint.textContent = "归类规则未返回 · 需重启只读 Web 服务";
+    tradeHint.title = "";
+    systemHint.textContent = "未命中交易关键词的归这里 · 时间倒序 · 来自 events 表";
+    systemHint.title = "";
+  }
+}
+
+function renderEvents() {
+  renderEventBlock({
+    rows: eventRowsByCategory("trade"),
+    level: state.tradeLevel,
+    chipScope: "#tradeEventChips",
+    listSelector: "#tradeEventList",
+    footSelector: "#tradeEventFootLeft",
+    emptyLabel: "交易事件"
+  });
+  renderEventBlock({
+    rows: eventRowsByCategory("system"),
+    level: state.systemLevel,
+    chipScope: "#systemEventChips",
+    listSelector: "#systemEventList",
+    footSelector: "#systemEventFootLeft",
+    emptyLabel: "系统事件"
+  });
+  renderTradeDetail();
+  renderEventRuleHint();
 }
 
 /* ============================================================
@@ -4744,11 +4919,19 @@ function bindEvents() {
     loadEquity();
   });
 
-  $("#eventChips").addEventListener("click", function (evt) {
+  $("#tradeEventChips").addEventListener("click", function (evt) {
     const chip = evt.target.closest(".chip");
     if (!chip) return;
-    state.eventLevel = chip.dataset.level;
-    $$("#eventChips .chip").forEach(function (el) { el.classList.toggle("active", el === chip); });
+    state.tradeLevel = chip.dataset.level;
+    $$("#tradeEventChips .chip").forEach(function (el) { el.classList.toggle("active", el === chip); });
+    renderEvents();
+  });
+
+  $("#systemEventChips").addEventListener("click", function (evt) {
+    const chip = evt.target.closest(".chip");
+    if (!chip) return;
+    state.systemLevel = chip.dataset.level;
+    $$("#systemEventChips .chip").forEach(function (el) { el.classList.toggle("active", el === chip); });
     renderEvents();
   });
 

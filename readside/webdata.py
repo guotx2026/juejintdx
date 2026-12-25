@@ -37,7 +37,7 @@ from typing import Callable, Optional
 import auto_picks
 import security_names
 
-from . import calibers
+from . import calibers, event_rules
 from .db import (
     MAX_LIMIT,
     DatabaseUnavailable,
@@ -85,6 +85,8 @@ FUNNEL_COLUMNS = ("snapshot_date", "candidate", "pullback", "shrink", "focus")
 BOARD_COLUMNS = ("snapshot_date", "board_code")
 PARAM_COLUMNS = ("snapshot_date", "key", "value")
 DEFAULT_FUNNEL_DAYS = 30
+# 交易块里的成交明细：只做展示，不并入 events 列表，避免重复计数。
+TRADES_LIMIT = 50
 
 HEARTBEAT_RUNNING_SECONDS = 60
 HEARTBEAT_DELAYED_SECONDS = 180
@@ -841,28 +843,62 @@ def unavailable_status() -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _empty_events_payload(degraded: str, trades_status: str) -> dict:
+    return {
+        "events": [],
+        "latest_id": None,
+        "data_ts": None,
+        "degraded": degraded,
+        "rules": event_rules.describe_rules(),
+        "trades": [],
+        "trades_status": trades_status,
+        "trades_limit": TRADES_LIMIT,
+    }
+
+
+def _load_recent_trades(conn: sqlite3.Connection, limit: int = TRADES_LIMIT) -> dict:
+    """最近成交明细（trades 表）；缺表或缺关键列时降级为空。"""
+    if not table_exists(conn, "trades"):
+        return {"status": DEGRADED_SCHEMA, "rows": []}
+    cols = table_columns(conn, "trades")
+    if not {"ts", "symbol", "side", "volume", "price"}.issubset(cols):
+        return {"status": DEGRADED_SCHEMA, "rows": []}
+    select = select_columns(
+        conn,
+        "trades",
+        ("id", "ts", "pool", "symbol", "side", "volume", "price", "amount", "reason"),
+    )
+    order = "id DESC" if "id" in cols else "ts DESC"
+    rows = conn.execute(
+        "SELECT %s FROM trades ORDER BY %s LIMIT ?" % (select, order),
+        (normalize_limit(limit, default=TRADES_LIMIT, maximum=MAX_LIMIT),),
+    ).fetchall()
+    items = []
+    for row in rows:
+        item = dict(row)
+        side = item.get("side")
+        item["side"] = str(side).strip().upper() if side is not None else None
+        items.append(item)
+    return {"status": "ok", "rows": items}
+
+
 def build_events_payload(
     conn: sqlite3.Connection,
     since_id: Optional[int] = None,
     limit: int = 200,
 ) -> dict:
-    """按 id 倒序返回事件；``since_id`` 用于增量拉取，``latest_id`` 作游标。"""
+    """按 id 倒序返回事件；``since_id`` 用于增量拉取，``latest_id`` 作游标。
+
+    每条事件带 ``category``（trade / system）与归类依据 ``rule``，规则本身由
+    :mod:`readside.event_rules` 统一维护；``trades`` 只作交易块的成交明细展示，
+    不并入 ``events``。
+    """
     limit = normalize_limit(limit, default=200, maximum=MAX_LIMIT)
     if not table_exists(conn, "events"):
-        return {
-            "events": [],
-            "latest_id": None,
-            "data_ts": None,
-            "degraded": DEGRADED_SCHEMA,
-        }
+        return _empty_events_payload(DEGRADED_SCHEMA, DEGRADED_SCHEMA)
     cols = table_columns(conn, "events")
     if "id" not in cols:
-        return {
-            "events": [],
-            "latest_id": None,
-            "data_ts": None,
-            "degraded": DEGRADED_SCHEMA,
-        }
+        return _empty_events_payload(DEGRADED_SCHEMA, DEGRADED_SCHEMA)
 
     latest_select = select_columns(conn, "events", ("id", "ts"))
     latest_row = conn.execute(
@@ -890,22 +926,23 @@ def build_events_payload(
         item = dict(row)
         level = item.get("level")
         item["level"] = str(level).strip().upper() if level is not None else None
+        item.update(event_rules.classify(item.get("message")))
         events.append(item)
+    trades = _load_recent_trades(conn)
     return {
         "events": events,
         "latest_id": latest_id,
         "data_ts": _latest_text(latest_ts),
         "degraded": "",
+        "rules": event_rules.describe_rules(),
+        "trades": trades["rows"],
+        "trades_status": trades["status"],
+        "trades_limit": TRADES_LIMIT,
     }
 
 
 def unavailable_events() -> dict:
-    return {
-        "events": [],
-        "latest_id": None,
-        "data_ts": None,
-        "degraded": DEGRADED_DB,
-    }
+    return _empty_events_payload(DEGRADED_DB, DEGRADED_DB)
 
 
 # ---------------------------------------------------------------------------

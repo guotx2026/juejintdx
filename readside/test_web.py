@@ -14,7 +14,7 @@ pytest.importorskip("httpx")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from readside import webapp  # noqa: E402
+from readside import event_rules, webapp  # noqa: E402
 from readside.webapp import create_app, event_stream  # noqa: E402
 from readside.webdata import now_text  # noqa: E402
 from tests.fixtures import make_db  # noqa: E402
@@ -182,11 +182,17 @@ def test_status_and_events(tmp_path):
 
         events = client.get("/api/events?limit=2").json()
         assert [event["level"] for event in events["events"]] == ["ERROR", "WARN"]
+        assert [event["category"] for event in events["events"]] == ["trade", "system"]
+        assert events["rules"]["version"] == event_rules.RULE_VERSION
+        assert events["trades_status"] == "ok"
+        assert [trade["side"] for trade in events["trades"]] == ["BUY", "BUY"]
+        assert events["trades"][0]["symbol"] == "600000"
         assert events["latest_id"] == 3
 
         cursor = events["events"][-1]["id"]
         incremental = client.get("/api/events?since_id=%d" % cursor).json()
         assert [event["id"] for event in incremental["events"]] == [3]
+        assert incremental["events"][0]["category"] == "trade"
 
 
 def _stream_text(hub, last_event_id=None, stop="event: positions"):
