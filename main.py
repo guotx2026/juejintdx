@@ -105,6 +105,7 @@ TDX_DIR_DEFAULT = r"D:\TradePrograms\new_tdx\T0002\blocknew"
 BUY_LOT = 100  # A 股一手 100 股
 
 SUBSCRIBE_CHUNK = 40  # 分批订阅，避免一次性超出订阅上限
+SECURITY_NAME_RETRY_SECONDS = 300  # 名称增量重试间隔：只补缺失、一次最多 SUBSCRIBE_CHUNK 只
 PARAM_RELOAD_SECONDS = 30  # 参数热加载间隔
 SNAPSHOT_SECONDS = 3  # 持仓快照写库间隔
 EQUITY_RECORD_SECONDS = 60  # 每日权益写库节流：同一天持续刷新为最新值
@@ -742,7 +743,8 @@ def _query_security_names(batch):
     """单批取证券名称：新接口优先，老接口兜底。
 
     顺序：get_instruments → get_instrumentinfos → get_symbol_infos(1010, ...)。
-    只盘前调用；接口不可用或返回空时返回 {}，不抛异常、不影响盘前其它步骤。
+    只由启动补齐/盘前刷新/定时器增量重试调用；接口不可用或返回空时返回 {}，
+    不抛异常、不影响盘前其它步骤。
     """
     symbols = ",".join(batch)
     for func_name in ("get_instruments", "get_instrumentinfos"):
@@ -790,22 +792,46 @@ def _fetch_security_names(symbols):
     return names
 
 
-def _prepare_security_names(context):
-    """盘前批量刷新证券名称，写入 meta.security_names。
+def _prepare_security_names(context, only_missing=False, limit=0):
+    """批量刷新证券名称，写入 meta.security_names；失败跳过、不抛异常。
 
-    只在 pre_open_prepare 里调用：与复权昨收一起做一次批量查询。
-    盘中 _snapshot/ui_refresh 不查行情，名称缺失由页面显示“代码（未同步）”。
+    调用时机（都不在 on_bar 主流程里）：
+
+    * 策略启动 init：一次性补齐当前池成分/持仓的名称；
+    * 每日 09:15 pre_open_prepare：池成分覆盖后整批重刷；
+    * ui_refresh 定时器：``only_missing=True`` 增量重试，只补缓存里没有的，
+      单次最多 ``limit`` 只（默认一批 40 只），失败下一轮再来。
+
+    接口不可用或返回空时保留旧缓存，页面继续显示“代码（未同步）”。
+    返回本次新同步到的名称数量。
     """
     if not UI_EXPORT:
-        return
+        return 0
     symbols = _name_symbols(context)
     if not symbols:
-        return
+        return 0
 
     cached = security_names.names_from_meta(
         context.store.get_meta(security_names.META_KEY)
     )
-    updates = _fetch_security_names(symbols)
+    targets = [s for s in symbols if s not in cached] if only_missing else symbols
+    if limit and len(targets) > limit:
+        targets = targets[:limit]
+    if not targets:
+        return 0
+
+    updates = _fetch_security_names(targets)
+    if not updates:
+        _event(
+            context,
+            "证券名称同步失败（行情接口不可用或无返回），沿用缓存；"
+            "页面缺失的名称显示“代码（未同步）”，稍后自动重试",
+            level="WARN",
+            key="names-fail",
+            every=SECURITY_NAME_RETRY_SECONDS * 6,
+        )
+        return 0
+
     payload = security_names.build_meta(
         symbols,
         cached,
@@ -814,17 +840,6 @@ def _prepare_security_names(context):
         _ts_text(_now(context)),
     )
     _meta_write(context, {security_names.META_KEY: payload})
-
-    if not updates:
-        _event(
-            context,
-            "证券名称同步失败（行情接口不可用或无返回），沿用缓存；"
-            "页面缺失的名称显示“代码（未同步）”",
-            level="WARN",
-            key="names-fail",
-            every=0,
-        )
-        return
 
     missing = [s for s in symbols if s not in payload["names"]]
     _event(
@@ -837,11 +852,37 @@ def _prepare_security_names(context):
     if missing:
         _event(
             context,
-            "仍有 %d 只取不到名称（页面显示未同步，次日盘前重试）: %s"
+            "仍有 %d 只取不到名称（页面显示未同步，稍后自动重试）: %s"
             % (len(missing), ",".join(missing[:10])),
             level="WARN",
             key="names-missing",
-            every=0,
+            every=EVENT_THROTTLE_SECONDS,
+        )
+    return len(updates)
+
+
+def _maybe_retry_security_names(context):
+    """定时器里的名称增量重试：有缺失才查，按 SECURITY_NAME_RETRY_SECONDS 节流。
+
+    单次最多一批；接口抖动只影响本轮，异常全部吞掉，绝不影响交易主流程。
+    """
+    if not UI_EXPORT:
+        return
+    now_ts = _now(context).timestamp()
+    if now_ts - getattr(context, "names_retry_at", 0.0) < SECURITY_NAME_RETRY_SECONDS:
+        return
+    context.names_retry_at = now_ts
+    try:
+        _prepare_security_names(
+            context, only_missing=True, limit=SUBSCRIBE_CHUNK
+        )
+    except Exception as exc:
+        _event(
+            context,
+            "证券名称增量重试失败（本轮跳过）: %s" % exc,
+            level="WARN",
+            key="names-retry-err",
+            every=SECURITY_NAME_RETRY_SECONDS * 6,
         )
 
 
@@ -2001,6 +2042,7 @@ def ui_refresh(*args):
             _rebuild_holdings_from_positions(context)
             _refresh_universe_after_subscribe(context)
             context.universe_dirty = False
+        _maybe_retry_security_names(context)  # 只补缺失名称，节流且单批，不影响主流程
     except Exception as exc:  # 定时器里抛异常会打断后续调度，这里兜住
         _event(
             context, "定时刷新快照失败: %s" % exc, level="ERROR", key="ui-refresh-err"
@@ -2480,6 +2522,7 @@ def init(context):
     context.prev_close_map = {}
     context.close_snapshot = {}
     context.equity_closed_date = ""
+    context.names_retry_at = 0.0
 
     _reset_daily_state(context)
     _load_prev_close_cache(context)
@@ -2497,6 +2540,16 @@ def init(context):
     _subscribe_symbols(context, sorted(context.symbol_pool.keys()))
     _rebuild_holdings_from_positions(context)
     _snapshot(context, force=True)
+    try:
+        _prepare_security_names(context)  # 启动时一次性补齐名称，不等次日 09:15
+    except Exception as exc:  # 名称只是展示用，失败不能挡住策略启动
+        _event(
+            context,
+            "启动补齐证券名称失败（跳过，稍后自动重试）: %s" % exc,
+            level="WARN",
+            key="names-init-err",
+            every=0,
+        )
     _maybe_handle_tdx_request(context)
     _maybe_handle_pool_request(context)
     _maybe_handle_pool_add(context)
@@ -2558,7 +2611,16 @@ def pre_open_prepare(context):
     _refresh_universe_after_subscribe(context)
     _rebuild_holdings_from_positions(context)
     _prepare_prev_close(context)  # 盘前批量取复权昨收，供持仓今日盈亏
-    _prepare_security_names(context)  # 盘前批量刷新证券名称，供页面显示
+    try:
+        _prepare_security_names(context)  # 盘前批量刷新证券名称，供页面显示
+    except Exception as exc:  # 名称失败不影响后续权益落库
+        _event(
+            context,
+            "盘前刷新证券名称失败（跳过，稍后自动重试）: %s" % exc,
+            level="WARN",
+            key="names-preopen-err",
+            every=0,
+        )
     _record_equity(context, force=True)  # 盘前先落一条当日起始权益
     _event(
         context, "盘前准备完成：池 %s" % context.pool_symbols, key="preopen", every=0

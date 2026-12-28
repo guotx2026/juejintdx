@@ -11,7 +11,7 @@
 | `vendor/` | 项目内 `protobuf==3.20.3`（gm 声明要求的 `<4` 版本），`main.py` 启动时插到 `sys.path` 最前，只影响策略进程，不动全局环境 |
 | `console.py` | 控制台窗体（tkinter，单独运行） |
 | `state_store.py` | 策略与窗体共享的 SQLite 状态层（池参数、持仓、成交、事件） |
-| `security_names.py` | 证券名称缓存协议（策略盘前写 `meta.security_names`，Web 只读） |
+| `security_names.py` | 证券名称缓存协议（策略启动/盘前/增量重试写 `meta.security_names`，Web 只读） |
 | `pool_ops.py` | 池配置请求协议（`pool_cli` 写 `meta.pool_request`，策略执行） |
 | `scripts/pool_cli.py` | 池配置命令行：`list / add / remove / update`，见部署手册 §13 |
 | `auto_picks.py` | 自动选股接入：工作台五级漏斗（HXCB→HLCH→SLCH→GZCH）+ ZTHC 旧链路，写入 `stock_picks`，算前向收益与漏斗转化率 |
